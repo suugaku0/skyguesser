@@ -1,0 +1,1559 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>SkyGuesser - 星空と時刻から現在地を当てよう</title>
+  <!-- Tailwind CSS -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <!-- Google Fonts: Inter & Noto Sans JP -->
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Noto+Sans+JP:wght@400;500;700&display=swap" rel="stylesheet" />
+  <!-- Leaflet.js for Interactive World Map -->
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <style>
+    * {
+      box-sizing: border-box;
+      user-select: none;
+      -webkit-user-select: none;
+    }
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background-color: #030712;
+      font-family: 'Inter', 'Noto Sans JP', sans-serif;
+      color: #f8fafc;
+    }
+    #sky-canvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+      cursor: grab;
+      touch-action: none;
+    }
+    #sky-canvas:active {
+      cursor: grabbing;
+    }
+    /* グラスモーフィズム共通スタイル */
+    .glass-panel {
+      background: rgba(15, 23, 42, 0.72);
+      backdrop-filter: blur(12px);
+      -webkit-backdrop-filter: blur(12px);
+      border: 1px solid rgba(148, 163, 184, 0.22);
+      box-shadow: 0 8px 32px rgba(0, 0, 0, 0.45);
+    }
+    /* 地図パネルの拡大・縮小トランジション */
+    #map-panel {
+      transition: width 0.3s cubic-bezier(0.22, 1, 0.36, 1),
+                  height 0.3s cubic-bezier(0.22, 1, 0.36, 1),
+                  transform 0.3s ease;
+    }
+    #map-panel.minimized {
+      width: 280px;
+      height: 200px;
+    }
+    #map-panel.expanded {
+      width: min(92vw, 680px);
+      height: min(65vh, 480px);
+    }
+    @media (max-width: 640px) {
+      #map-panel.minimized {
+        width: 210px;
+        height: 155px;
+      }
+      #map-panel.expanded {
+        width: 94vw;
+        height: 56vh;
+      }
+    }
+    /* Leafletのダークモード調整 */
+    .leaflet-container {
+      background: #0b132b !important;
+      font-family: 'Inter', 'Noto Sans JP', sans-serif !important;
+    }
+    .leaflet-control-attribution {
+      font-size: 9px !important;
+      background: rgba(15, 23, 42, 0.75) !important;
+      color: #94a3b8 !important;
+    }
+    .leaflet-control-attribution a {
+      color: #60a5fa !important;
+    }
+    /* カスタムピンアイコン */
+    .custom-pin {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      border-radius: 50%;
+      border: 2px solid #ffffff;
+      box-shadow: 0 0 12px rgba(0,0,0,0.6);
+    }
+    .toggle-btn.active {
+      background: linear-gradient(135deg, rgba(56, 189, 248, 0.32), rgba(99, 102, 241, 0.35));
+      border-color: rgba(56, 189, 248, 0.85);
+      color: #e0f2fe;
+      box-shadow: 0 0 14px rgba(56, 189, 248, 0.3);
+    }
+  </style>
+</head>
+<body class="relative w-full h-full overflow-hidden">
+
+  <!-- 星空キャンバス（全画面） -->
+  <canvas id="sky-canvas"></canvas>
+
+  <!-- スタート画面オーバーレイ -->
+  <div id="start-overlay" class="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/75 backdrop-blur-sm">
+    <div class="glass-panel rounded-3xl p-8 max-w-lg w-full text-center border border-sky-400/30">
+      <div class="inline-flex items-center justify-center w-16 h-16 rounded-2xl bg-gradient-to-br from-sky-500/30 to-indigo-600/30 border border-sky-400/40 mb-5 shadow-lg shadow-sky-900/40">
+        <svg class="w-9 h-9 text-sky-300" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24">
+          <path stroke-linecap="round" stroke-linejoin="round" d="M12 3l1.9 5.8h6.1l-4.9 3.6 1.9 5.8-5-3.6-5 3.6 1.9-5.8-4.9-3.6h6.1z" />
+        </svg>
+      </div>
+      <h1 class="text-4xl font-bold tracking-tight bg-gradient-to-r from-sky-200 via-white to-indigo-200 bg-clip-text text-transparent mb-2">
+        SkyGuesser
+      </h1>
+      <p class="text-slate-300 text-sm sm:text-base mb-6 leading-relaxed">
+        ランダムな地球上のどこかの夜空と、グリニッジ標準時（GMT）が表示されます。<br />
+        北極星の高度や星座の見え方から、<strong class="text-sky-300">緯度と経度</strong>を推測しましょう。
+      </p>
+      <div class="grid grid-cols-3 gap-2 mb-7 text-xs text-slate-300"></div>
+      <button id="start-btn" class="w-full py-3.5 px-6 rounded-2xl font-bold text-base bg-gradient-to-r from-sky-500 to-indigo-600 hover:from-sky-400 hover:to-indigo-500 text-white shadow-lg shadow-sky-500/30 transition transform hover:scale-[1.02] active:scale-[0.98] mb-3">
+        スタート（ゲームモード）
+      </button>
+      <button id="start-explore-btn" class="w-full py-3 px-6 rounded-2xl font-semibold text-sm bg-slate-800/80 hover:bg-slate-700/80 border border-sky-400/40 text-sky-200 transition transform hover:scale-[1.01] active:scale-[0.99]">
+        自由観察モード（緯度・経度・時刻を指定）
+      </button>
+    </div>
+  </div>
+
+  <!-- 上部HUD: ラウンド / GMT日時 / スコア -->
+  <header id="hud-top" class="fixed top-3 left-3 right-3 z-20 flex flex-wrap items-center justify-between gap-2 pointer-events-none opacity-0 transition-opacity duration-500">
+    <!-- 左: タイトル & ラウンド -->
+    <div class="glass-panel rounded-2xl px-4 py-2 flex items-center gap-3 pointer-events-auto">
+      <button id="back-to-start-btn" class="text-xs px-2.5 py-1 rounded-lg bg-slate-800/80 hover:bg-slate-700 text-slate-200 border border-slate-600/60 transition flex items-center gap-1" title="スタート画面に戻る">
+        ← タイトル
+      </button>
+      <div class="h-4 w-px bg-slate-600/70"></div>
+      <div class="font-bold tracking-wide text-sky-300 text-sm sm:text-base">SkyGuesser</div>
+      <div id="game-hud-stats" class="flex items-center gap-3">
+        <div class="h-4 w-px bg-slate-600/70"></div>
+        <div class="text-xs sm:text-sm text-slate-200">
+          Round <span id="round-num" class="font-bold text-white">1</span>
+        </div>
+        <div class="h-4 w-px bg-slate-600/70"></div>
+        <div class="text-xs sm:text-sm text-slate-200">
+          合計 <span id="total-score" class="font-bold text-amber-300">0</span> pt
+        </div>
+      </div>
+      <div id="explore-hud-badge" class="hidden items-center gap-2">
+        <div class="h-4 w-px bg-slate-600/70"></div>
+        <span class="text-xs font-semibold text-emerald-300">自由観察モード</span>
+      </div>
+    </div>
+
+    <!-- 中央: 日時（GMT/UTC） -->
+    <div class="glass-panel rounded-2xl px-4 py-2 flex items-center gap-2 border border-sky-400/30 pointer-events-auto">
+      <svg class="w-4 h-4 text-sky-300 shrink-0" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+        <circle cx="12" cy="12" r="9"></circle>
+        <path stroke-linecap="round" stroke-linejoin="round" d="M12 7v5l3 2"></path>
+      </svg>
+      <span id="gmt-display" class="text-xs sm:text-sm font-semibold tracking-wide text-white tabular-nums">
+        ----年--月--日 --:-- GMT
+      </span>
+    </div>
+
+    <!-- 右: 視線方向インジケーター -->
+    <div class="glass-panel rounded-2xl px-3.5 py-2 hidden md:flex items-center gap-2 text-xs text-slate-300 pointer-events-auto tabular-nums">
+      <span>方位: <strong id="az-display" class="text-white">0° (N)</strong></span>
+      <span class="text-slate-600">|</span>
+      <span>高度: <strong id="alt-display" class="text-white">30°</strong></span>
+      <span class="text-slate-600">|</span>
+      <span>視野: <strong id="fov-display" class="text-white">75°</strong></span>
+    </div>
+  </header>
+
+  <!-- 左下: トグルボタン & 操作ヒント -->
+  <div id="hud-left" class="fixed bottom-3 left-3 z-20 flex flex-col gap-2 pointer-events-none opacity-0 transition-opacity duration-500">
+    <div class="glass-panel rounded-2xl p-2 flex flex-wrap sm:flex-col gap-1.5 pointer-events-auto">
+      <button id="toggle-constellations" class="toggle-btn active flex items-center gap-2 px-3 py-2 rounded-xl border border-slate-600/60 bg-slate-800/60 text-xs sm:text-sm font-medium text-slate-200 hover:bg-slate-700/70 transition">
+        <svg class="w-4 h-4 shrink-0" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+          <circle cx="5" cy="6" r="1.5"></circle>
+          <circle cx="12" cy="4" r="1.5"></circle>
+          <circle cx="19" cy="9" r="1.5"></circle>
+          <circle cx="15" cy="18" r="1.5"></circle>
+          <path d="M6.5 5.6l4-.9m3 .4l4 3m.6 2.3l-2.6 6.2"></path>
+        </svg>
+        <span>星座線・星座名</span>
+      </button>
+
+      <button id="toggle-polaris" class="toggle-btn flex items-center gap-2 px-3 py-2 rounded-xl border border-slate-600/60 bg-slate-800/60 text-xs sm:text-sm font-medium text-slate-200 hover:bg-slate-700/70 transition">
+        <svg class="w-4 h-4 shrink-0 text-amber-300" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+          <path stroke-linecap="round" stroke-linejoin="round" d="M12 2v4m0 12v4m10-10h-4M6 12H2m14.95-7.95l-2.83 2.83M9.88 14.12l-2.83 2.83m10.9 0l-2.83-2.83M9.88 9.88L7.05 7.05"></path>
+          <circle cx="12" cy="12" r="2.2" fill="currentColor"></circle>
+        </svg>
+        <span>北極星ハイライト</span>
+      </button>
+
+      <button id="toggle-grid" class="toggle-btn active flex items-center gap-2 px-3 py-2 rounded-xl border border-slate-600/60 bg-slate-800/60 text-xs sm:text-sm font-medium text-slate-200 hover:bg-slate-700/70 transition">
+        <svg class="w-4 h-4 shrink-0" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+          <circle cx="12" cy="12" r="9"></circle>
+          <path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"></path>
+        </svg>
+        <span>方位・高度グリッド</span>
+      </button>
+    </div>
+    <div class="hidden sm:block text-[11px] text-slate-400 px-2 drop-shadow">
+      ドラッグで回転 / ホイールでズーム
+    </div>
+  </div>
+
+  <!-- 右下: 地図パネル -->
+  <div id="map-panel" class="minimized fixed bottom-3 right-3 z-30 glass-panel rounded-2xl overflow-hidden flex flex-col opacity-0 pointer-events-none transition-opacity duration-500">
+    <!-- パネルヘッダー -->
+    <div class="flex items-center justify-between px-3 py-1.5 bg-slate-900/80 border-b border-slate-700/60 shrink-0">
+      <div class="text-xs font-semibold text-slate-200 flex items-center gap-1.5">
+        <svg class="w-3.5 h-3.5 text-sky-400" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+          <path stroke-linecap="round" stroke-linejoin="round" d="M12 21s-6-5.33-6-10a6 6 0 1 1 12 0c0 4.67-6 10-6 10z"></path>
+          <circle cx="12" cy="11" r="2"></circle>
+        </svg>
+        <span id="map-coords-label">地図をクリックしてピンを配置</span>
+      </div>
+      <button id="toggle-map-size" class="text-[11px] px-2 py-0.5 rounded-lg bg-slate-700/70 hover:bg-slate-600/80 text-sky-200 transition">
+        拡大
+      </button>
+    </div>
+
+    <!-- Leaflet 地図コンテナ -->
+    <div id="map" class="w-full flex-1 relative z-0"></div>
+
+    <!-- 回答ボタンフッター -->
+    <div class="p-2 bg-slate-900/85 border-t border-slate-700/60 shrink-0 flex items-center gap-2">
+      <button id="submit-guess-btn" disabled class="w-full py-2 rounded-xl text-xs sm:text-sm font-bold bg-gradient-to-r from-emerald-500 to-teal-600 hover:from-emerald-400 hover:to-teal-500 disabled:from-slate-700 disabled:to-slate-700 disabled:text-slate-400 disabled:cursor-not-allowed text-white transition shadow-md">
+        回答する
+      </button>
+      <button id="next-round-btn" class="hidden w-full py-2 rounded-xl text-xs sm:text-sm font-bold bg-gradient-to-r from-sky-500 to-indigo-600 hover:from-sky-400 hover:to-indigo-500 text-white transition shadow-md">
+        次の問題へ →
+      </button>
+    </div>
+  </div>
+
+  <!-- 右下: 自由観察モード（プラネタリウム）操作パネル -->
+  <div id="explore-panel" class="hidden fixed bottom-3 right-3 z-30 glass-panel rounded-2xl p-4 w-[min(92vw,320px)] border border-emerald-400/35 text-xs">
+    <div class="flex items-center justify-between mb-3">
+      <div class="font-bold text-emerald-300 text-sm flex items-center gap-1.5">
+        <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+          <circle cx="12" cy="12" r="9"></circle>
+          <path stroke-linecap="round" stroke-linejoin="round" d="M12 7v5l3 2"></path>
+        </svg>
+        観察位置・時刻設定 (GMT)
+      </div>
+      <button id="explore-now-btn" class="text-[11px] px-2 py-0.5 rounded-lg bg-slate-700/80 hover:bg-slate-600 text-sky-200 transition">
+        現在時刻
+      </button>
+    </div>
+
+    <div class="space-y-3">
+      <!-- 緯度 -->
+      <div>
+        <div class="flex justify-between mb-1">
+          <label for="explore-lat" class="text-slate-300">緯度</label>
+          <span id="explore-lat-val" class="font-semibold text-white tabular-nums">35.7° N</span>
+        </div>
+        <div class="flex items-center gap-2">
+          <input id="explore-lat" type="range" min="-90" max="90" step="0.1" value="35.7" class="flex-1 accent-emerald-400" />
+          <input id="explore-lat-num" type="number" min="-90" max="90" step="0.1" value="35.7" class="w-16 px-1.5 py-0.5 rounded bg-slate-900/80 border border-slate-600 text-white text-right tabular-nums" />
+        </div>
+      </div>
+
+      <!-- 経度 -->
+      <div>
+        <div class="flex justify-between mb-1">
+          <label for="explore-lon" class="text-slate-300">経度</label>
+          <span id="explore-lon-val" class="font-semibold text-white tabular-nums">139.8° E</span>
+        </div>
+        <div class="flex items-center gap-2">
+          <input id="explore-lon" type="range" min="-180" max="180" step="0.1" value="139.8" class="flex-1 accent-emerald-400" />
+          <input id="explore-lon-num" type="number" min="-180" max="180" step="0.1" value="139.8" class="w-16 px-1.5 py-0.5 rounded bg-slate-900/80 border border-slate-600 text-white text-right tabular-nums" />
+        </div>
+      </div>
+
+      <!-- 日時 (GMT/UTC) -->
+      <div>
+        <label for="explore-datetime" class="block text-slate-300 mb-1">日時 (GMT / UTC)</label>
+        <input id="explore-datetime" type="datetime-local" class="w-full px-2.5 py-1.5 rounded-xl bg-slate-900/85 border border-slate-600 text-white tabular-nums focus:outline-none focus:border-emerald-400" />
+      </div>
+
+      <div class="pt-1 flex gap-2">
+        <button id="explore-preset-tokyo" class="flex-1 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-600/70 text-slate-200 transition">東京</button>
+        <button id="explore-preset-london" class="flex-1 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-600/70 text-slate-200 transition">ロンドン</button>
+        <button id="explore-preset-sydney" class="flex-1 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-600/70 text-slate-200 transition">シドニー</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 結果モーダル / バナー（回答後に表示） -->
+  <div id="result-card" class="hidden fixed top-16 left-1/2 -translate-x-1/2 z-40 glass-panel rounded-2xl p-4 sm:p-5 w-[92vw] max-w-md border border-sky-400/40">
+    <div class="flex items-start justify-between gap-3 mb-2">
+      <div>
+        <div class="text-xs uppercase tracking-wider text-sky-300 font-semibold">Result</div>
+        <div class="text-2xl sm:text-3xl font-bold text-white tabular-nums">
+          <span id="result-score">0</span> <span class="text-sm font-normal text-slate-300">/ 5000 pt</span>
+        </div>
+      </div>
+      <div class="text-right">
+        <div class="text-xs text-slate-400">誤差距離</div>
+        <div class="text-lg sm:text-xl font-bold text-amber-300 tabular-nums" id="result-distance">0 km</div>
+      </div>
+    </div>
+
+    <!-- スコアバー -->
+    <div class="w-full h-2 bg-slate-800 rounded-full overflow-hidden mb-3">
+      <div id="result-score-bar" class="h-full bg-gradient-to-r from-sky-400 via-emerald-400 to-amber-300 transition-all duration-700" style="width: 0%"></div>
+    </div>
+
+    <div class="grid grid-cols-2 gap-2 text-xs mb-3">
+      <div class="rounded-xl bg-slate-900/70 p-2 border border-slate-700/60">
+        <div class="text-slate-400 mb-0.5">あなたの推測</div>
+        <div id="result-guess-coords" class="font-semibold text-sky-300 tabular-nums">--</div>
+      </div>
+      <div class="rounded-xl bg-slate-900/70 p-2 border border-slate-700/60">
+        <div class="text-slate-400 mb-0.5">正解の位置</div>
+        <div id="result-actual-coords" class="font-semibold text-rose-300 tabular-nums">--</div>
+      </div>
+    </div>
+
+    <div id="result-explanation" class="text-xs sm:text-[13px] text-slate-200 bg-slate-900/60 rounded-xl p-2.5 border border-slate-700/50 leading-relaxed mb-3">
+      解説がここに表示されます。
+    </div>
+
+    <div class="flex justify-end gap-2">
+      <button id="close-result-btn" class="px-3 py-1.5 rounded-xl text-xs bg-slate-700/80 hover:bg-slate-600 text-slate-200 transition">
+        閉じる
+      </button>
+      <button id="modal-next-btn" class="px-4 py-1.5 rounded-xl text-xs font-bold bg-gradient-to-r from-sky-500 to-indigo-600 hover:from-sky-400 hover:to-indigo-500 text-white transition">
+        次の問題へ →
+      </button>
+    </div>
+  </div>
+
+  <script>
+    // =========================================================
+    // 1. 主要恒星・星座データ (J2000.0 赤経RA[時], 赤緯Dec[度])
+    // =========================================================
+    const STARS = [
+      // こぐま座
+      { id: 'polaris', name: '北極星', ra: 2.530, dec: 89.264, mag: 1.98, color: '#fff3d6' },
+      { id: 'yildun', name: '', ra: 17.537, dec: 86.586, mag: 4.35, color: '#e2ecff' },
+      { id: 'urodelus', name: '', ra: 16.766, dec: 82.037, mag: 4.21, color: '#ffecd2' },
+      { id: 'ahfa', name: '', ra: 15.734, dec: 77.794, mag: 4.32, color: '#e2ecff' },
+      { id: 'kochab', name: 'コカブ', ra: 14.845, dec: 74.156, mag: 2.08, color: '#ffd9a8' },
+      { id: 'pherkad', name: 'フェルカド', ra: 15.345, dec: 71.834, mag: 3.05, color: '#e2ecff' },
+      { id: 'anwar', name: '', ra: 16.292, dec: 75.755, mag: 4.95, color: '#e2ecff' },
+
+      // おおぐま座（北斗七星）
+      { id: 'dubhe', name: 'ドゥーベ', ra: 11.062, dec: 61.751, mag: 1.79, color: '#ffdfb0' },
+      { id: 'merak', name: 'メラク', ra: 11.031, dec: 56.382, mag: 2.37, color: '#eef4ff' },
+      { id: 'phecda', name: 'フェクダ', ra: 11.897, dec: 53.695, mag: 2.44, color: '#eef4ff' },
+      { id: 'megrez', name: 'メグレズ', ra: 12.257, dec: 57.033, mag: 3.31, color: '#eef4ff' },
+      { id: 'alioth', name: 'アリオト', ra: 12.900, dec: 55.960, mag: 1.77, color: '#eef4ff' },
+      { id: 'mizar', name: 'ミザール', ra: 13.399, dec: 54.925, mag: 2.23, color: '#eef4ff' },
+      { id: 'alkaid', name: 'アルカイド', ra: 13.792, dec: 49.313, mag: 1.86, color: '#cfe2ff' },
+
+      // カシオペヤ座
+      { id: 'caph', name: 'カフ', ra: 0.153, dec: 59.150, mag: 2.27, color: '#fff3d6' },
+      { id: 'schedar', name: 'シェダル', ra: 0.675, dec: 56.537, mag: 2.23, color: '#ffd9a8' },
+      { id: 'gamma_cas', name: 'ガンマ', ra: 0.945, dec: 60.717, mag: 2.47, color: '#cfe2ff' },
+      { id: 'ruchbah', name: 'ルクバ', ra: 1.430, dec: 60.235, mag: 2.68, color: '#eef4ff' },
+      { id: 'segin', name: 'セギン', ra: 1.907, dec: 63.670, mag: 3.38, color: '#cfe2ff' },
+
+      // オリオン座
+      { id: 'betelgeuse', name: 'ベテルギウス', ra: 5.919, dec: 7.407, mag: 0.42, color: '#ffbe86' },
+      { id: 'bellatrix', name: 'ベラトリックス', ra: 5.419, dec: 6.350, mag: 1.64, color: '#cfe2ff' },
+      { id: 'mintaka', name: 'ミンタカ', ra: 5.533, dec: -0.299, mag: 2.23, color: '#cfe2ff' },
+      { id: 'alnilam', name: 'アルニラム', ra: 5.604, dec: -1.202, mag: 1.69, color: '#cfe2ff' },
+      { id: 'alnitak', name: 'アルニタク', ra: 5.679, dec: -1.943, mag: 1.77, color: '#cfe2ff' },
+      { id: 'saiph', name: 'サイフ', ra: 5.796, dec: -9.670, mag: 2.09, color: '#cfe2ff' },
+      { id: 'rigel', name: 'リゲル', ra: 5.242, dec: -8.202, mag: 0.13, color: '#c7ddff' },
+
+      // 夏の大三角・はくちょう座
+      { id: 'vega', name: 'ベガ', ra: 18.616, dec: 38.784, mag: 0.03, color: '#dceaff' },
+      { id: 'altair', name: 'アルタイル', ra: 19.846, dec: 8.868, mag: 0.76, color: '#eef4ff' },
+      { id: 'deneb', name: 'デネブ', ra: 20.691, dec: 45.280, mag: 1.25, color: '#eef4ff' },
+      { id: 'sadr', name: 'サドル', ra: 20.370, dec: 40.257, mag: 2.20, color: '#fff3d6' },
+      { id: 'albireo', name: 'アルビレオ', ra: 19.512, dec: 27.960, mag: 3.08, color: '#ffd9a8' },
+      { id: 'delta_cyg', name: '', ra: 19.750, dec: 45.131, mag: 2.87, color: '#e2ecff' },
+      { id: 'gienah_cyg', name: '', ra: 20.770, dec: 33.970, mag: 2.46, color: '#ffecd2' },
+
+      // みなみじゅうじ座
+      { id: 'acrux', name: 'アクルックス', ra: 12.443, dec: -63.099, mag: 0.76, color: '#c7ddff' },
+      { id: 'mimosa', name: 'ミモザ', ra: 12.795, dec: -59.689, mag: 1.25, color: '#c7ddff' },
+      { id: 'gacrux', name: 'ガクルックス', ra: 12.519, dec: -57.113, mag: 1.63, color: '#ffbe86' },
+      { id: 'imai', name: 'イマイ', ra: 12.252, dec: -58.749, mag: 2.80, color: '#cfe2ff' },
+
+      // さそり座
+      { id: 'antares', name: 'アンタレス', ra: 16.490, dec: -26.432, mag: 0.96, color: '#ff9e75' },
+      { id: 'graffias', name: '', ra: 16.091, dec: -19.805, mag: 2.62, color: '#cfe2ff' },
+      { id: 'dschubba', name: '', ra: 16.006, dec: -22.622, mag: 2.32, color: '#cfe2ff' },
+      { id: 'epsilon_sco', name: '', ra: 16.836, dec: -34.293, mag: 2.29, color: '#ffd9a8' },
+      { id: 'sargas', name: 'サルガス', ra: 17.622, dec: -42.998, mag: 1.87, color: '#fff3d6' },
+      { id: 'shaula', name: 'シャウラ', ra: 17.560, dec: -37.104, mag: 1.63, color: '#cfe2ff' },
+
+      // おおいぬ座（シリウス）
+      { id: 'sirius', name: 'シリウス', ra: 6.752, dec: -16.716, mag: -1.46, color: '#e6f0ff' },
+      { id: 'mirzam', name: 'ミルザム', ra: 6.378, dec: -17.956, mag: 1.98, color: '#cfe2ff' },
+      { id: 'wezen', name: 'ウェズン', ra: 7.140, dec: -26.393, mag: 1.83, color: '#fff3d6' },
+      { id: 'adhara', name: 'アダーラ', ra: 6.977, dec: -28.972, mag: 1.50, color: '#c7ddff' },
+      { id: 'aludra', name: 'アルドラ', ra: 7.401, dec: -29.303, mag: 2.45, color: '#cfe2ff' },
+
+      // こいぬ座（プロキオン）
+      { id: 'procyon', name: 'プロキオン', ra: 7.655, dec: 5.225, mag: 0.34, color: '#fff6e0' },
+      { id: 'gomeisa', name: '', ra: 7.453, dec: 8.289, mag: 2.89, color: '#dceaff' },
+
+      // ふたご座（ポルックス・カストル）
+      { id: 'pollux', name: 'ポルックス', ra: 7.755, dec: 28.026, mag: 1.14, color: '#ffd9a8' },
+      { id: 'castor', name: 'カストル', ra: 7.577, dec: 31.888, mag: 1.58, color: '#eef4ff' },
+      { id: 'alhena', name: 'アルヘナ', ra: 6.629, dec: 16.399, mag: 1.93, color: '#eef4ff' },
+      { id: 'wasat', name: '', ra: 7.335, dec: 21.982, mag: 3.53, color: '#fff3d6' },
+      { id: 'mebsuta', name: '', ra: 6.732, dec: 25.131, mag: 3.06, color: '#ffd9a8' },
+
+      // おうし座（アルデバラン）
+      { id: 'aldebaran', name: 'アルデバラン', ra: 4.599, dec: 16.509, mag: 0.86, color: '#ffb87a' },
+      { id: 'elnath', name: 'エルナト', ra: 5.438, dec: 28.607, mag: 1.65, color: '#cfe2ff' },
+      { id: 'tianguan', name: '', ra: 5.627, dec: 21.143, mag: 2.97, color: '#cfe2ff' },
+      { id: 'ain', name: '', ra: 4.477, dec: 19.180, mag: 3.53, color: '#ffd9a8' },
+
+      // ぎょしゃ座（カペラ）
+      { id: 'capella', name: 'カペラ', ra: 5.278, dec: 45.998, mag: 0.08, color: '#fff0c2' },
+      { id: 'menkalinan', name: 'メンカリナン', ra: 5.992, dec: 44.947, mag: 1.90, color: '#eef4ff' },
+      { id: 'mahasim', name: '', ra: 5.995, dec: 37.213, mag: 2.65, color: '#eef4ff' },
+      { id: 'hassaleh', name: '', ra: 4.950, dec: 33.166, mag: 2.69, color: '#ffd9a8' },
+
+      // しし座（レグルス・デネボラ）
+      { id: 'regulus', name: 'レグルス', ra: 10.139, dec: 11.967, mag: 1.35, color: '#cfe2ff' },
+      { id: 'algieba', name: 'アルギエバ', ra: 10.333, dec: 19.841, mag: 2.01, color: '#ffd9a8' },
+      { id: 'zosma', name: '', ra: 11.235, dec: 20.524, mag: 2.56, color: '#eef4ff' },
+      { id: 'denebola', name: 'デネボラ', ra: 11.818, dec: 14.572, mag: 2.14, color: '#eef4ff' },
+      { id: 'adhafara', name: '', ra: 10.278, dec: 23.417, mag: 3.44, color: '#fff3d6' },
+      { id: 'chertan', name: '', ra: 11.237, dec: 15.429, mag: 3.33, color: '#eef4ff' },
+
+      // おとめ座（スピカ）
+      { id: 'spica', name: 'スピカ', ra: 13.420, dec: -11.161, mag: 0.97, color: '#c7ddff' },
+      { id: 'porrima', name: '', ra: 12.694, dec: -1.449, mag: 2.74, color: '#fff3d6' },
+      { id: 'vindemiatrix', name: '', ra: 13.036, dec: 10.959, mag: 2.85, color: '#ffd9a8' },
+      { id: 'heze', name: '', ra: 13.578, dec: -0.596, mag: 3.38, color: '#eef4ff' },
+
+      // うしかい座（アークトゥルス）
+      { id: 'arcturus', name: 'アークトゥルス', ra: 14.261, dec: 19.182, mag: -0.05, color: '#ffc288' },
+      { id: 'izar', name: 'イザール', ra: 14.750, dec: 27.074, mag: 2.35, color: '#ffd9a8' },
+      { id: 'muphrid', name: '', ra: 13.911, dec: 18.398, mag: 2.68, color: '#fff3d6' },
+      { id: 'seginus', name: '', ra: 14.535, dec: 38.308, mag: 3.04, color: '#eef4ff' },
+      { id: 'nekkar', name: '', ra: 15.032, dec: 40.391, mag: 3.49, color: '#ffd9a8' },
+
+      // ペガスス座（秋の四辺形）
+      { id: 'markab', name: 'マルカブ', ra: 23.079, dec: 15.205, mag: 2.49, color: '#cfe2ff' },
+      { id: 'scheat', name: 'シェアト', ra: 23.063, dec: 28.083, mag: 2.42, color: '#ffbe86' },
+      { id: 'algenib', name: '', ra: 0.221, dec: 15.184, mag: 2.83, color: '#cfe2ff' },
+      { id: 'alpheratz', name: 'アルフェラッツ', ra: 0.140, dec: 29.091, mag: 2.06, color: '#dceaff' },
+
+      // 南天の主要1等星
+      { id: 'canopus', name: 'カノープス', ra: 6.399, dec: -52.696, mag: -0.74, color: '#fff6e0' },
+      { id: 'achernar', name: 'アケルナル', ra: 1.629, dec: -57.237, mag: 0.46, color: '#c7ddff' },
+      { id: 'fomalhaut', name: 'フォーマルハウト', ra: 22.961, dec: -29.622, mag: 1.16, color: '#dceaff' },
+      { id: 'rigil_kentaurus', name: 'リギル・ケンタウルス', ra: 14.660, dec: -60.834, mag: -0.27, color: '#fff0c2' },
+      { id: 'hadar', name: 'ハダル', ra: 14.064, dec: -60.373, mag: 0.61, color: '#c7ddff' },
+
+      // わし座・こと座の補助星
+      { id: 'tarazed', name: '', ra: 19.771, dec: 10.613, mag: 2.72, color: '#ffd9a8' },
+      { id: 'alshain', name: '', ra: 19.922, dec: 6.407, mag: 3.71, color: '#fff3d6' },
+      { id: 'sulafat', name: '', ra: 18.982, dec: 32.690, mag: 3.25, color: '#cfe2ff' },
+      { id: 'sheliak', name: '', ra: 18.835, dec: 33.363, mag: 3.52, color: '#cfe2ff' }
+    ];
+
+    const STAR_MAP = Object.fromEntries(STARS.map(s => [s.id, s]));
+
+    // 星座定義（星座線のある主要星座）
+    const CONSTELLATIONS = [
+      {
+        name: 'こぐま座',
+        lines: [
+          ['polaris', 'yildun'], ['yildun', 'urodelus'], ['urodelus', 'ahfa'],
+          ['ahfa', 'kochab'], ['kochab', 'pherkad'], ['pherkad', 'anwar'], ['anwar', 'ahfa']
+        ],
+        labelAt: 'kochab'
+      },
+      {
+        name: 'おおぐま座（北斗七星）',
+        lines: [
+          ['dubhe', 'merak'], ['merak', 'phecda'], ['phecda', 'megrez'],
+          ['megrez', 'dubhe'], ['megrez', 'alioth'], ['alioth', 'mizar'], ['mizar', 'alkaid']
+        ],
+        labelAt: 'alioth'
+      },
+      {
+        name: 'カシオペヤ座',
+        lines: [
+          ['caph', 'schedar'], ['schedar', 'gamma_cas'], ['gamma_cas', 'ruchbah'], ['ruchbah', 'segin']
+        ],
+        labelAt: 'gamma_cas'
+      },
+      {
+        name: 'オリオン座',
+        lines: [
+          ['betelgeuse', 'bellatrix'], ['bellatrix', 'mintaka'], ['mintaka', 'alnilam'],
+          ['alnilam', 'alnitak'], ['alnitak', 'betelgeuse'], ['mintaka', 'rigel'],
+          ['rigel', 'saiph'], ['saiph', 'alnitak']
+        ],
+        labelAt: 'alnilam'
+      },
+      {
+        name: 'おおいぬ座',
+        lines: [
+          ['mirzam', 'sirius'], ['sirius', 'wezen'], ['wezen', 'adhara'], ['wezen', 'aludra']
+        ],
+        labelAt: 'sirius'
+      },
+      {
+        name: 'こいぬ座',
+        lines: [
+          ['procyon', 'gomeisa']
+        ],
+        labelAt: 'procyon'
+      },
+      {
+        name: 'ふたご座',
+        lines: [
+          ['castor', 'pollux'], ['castor', 'mebsuta'], ['pollux', 'wasat'], ['wasat', 'alhena']
+        ],
+        labelAt: 'pollux'
+      },
+      {
+        name: 'おうし座',
+        lines: [
+          ['elnath', 'aldebaran'], ['aldebaran', 'ain'], ['aldebaran', 'tianguan']
+        ],
+        labelAt: 'aldebaran'
+      },
+      {
+        name: 'ぎょしゃ座',
+        lines: [
+          ['capella', 'menkalinan'], ['menkalinan', 'mahasim'], ['mahasim', 'elnath'],
+          ['elnath', 'hassaleh'], ['hassaleh', 'capella']
+        ],
+        labelAt: 'capella'
+      },
+      {
+        name: 'しし座',
+        lines: [
+          ['regulus', 'algieba'], ['algieba', 'adhafara'], ['algieba', 'zosma'],
+          ['zosma', 'denebola'], ['denebola', 'chertan'], ['chertan', 'regulus']
+        ],
+        labelAt: 'algieba'
+      },
+      {
+        name: 'おとめ座',
+        lines: [
+          ['spica', 'heze'], ['heze', 'porrima'], ['heze', 'vindemiatrix']
+        ],
+        labelAt: 'spica'
+      },
+      {
+        name: 'うしかい座',
+        lines: [
+          ['arcturus', 'muphrid'], ['arcturus', 'izar'], ['izar', 'nekkar'],
+          ['nekkar', 'seginus'], ['seginus', 'arcturus']
+        ],
+        labelAt: 'arcturus'
+      },
+      {
+        name: 'ペガスス座',
+        lines: [
+          ['markab', 'scheat'], ['scheat', 'alpheratz'], ['alpheratz', 'algenib'], ['algenib', 'markab']
+        ],
+        labelAt: 'scheat'
+      },
+      {
+        name: 'はくちょう座',
+        lines: [
+          ['deneb', 'sadr'], ['sadr', 'albireo'], ['delta_cyg', 'sadr'], ['sadr', 'gienah_cyg']
+        ],
+        labelAt: 'sadr'
+      },
+      {
+        name: 'こと座',
+        lines: [
+          ['vega', 'sheliak'], ['sheliak', 'sulafat'], ['sulafat', 'vega']
+        ],
+        labelAt: 'vega'
+      },
+      {
+        name: 'わし座',
+        lines: [
+          ['tarazed', 'altair'], ['altair', 'alshain']
+        ],
+        labelAt: 'altair'
+      },
+      {
+        name: 'みなみじゅうじ座',
+        lines: [
+          ['acrux', 'gacrux'], ['mimosa', 'imai']
+        ],
+        labelAt: 'acrux'
+      },
+      {
+        name: 'ケンタウルス座',
+        lines: [
+          ['rigil_kentaurus', 'hadar']
+        ],
+        labelAt: 'hadar'
+      },
+      {
+        name: 'さそり座',
+        lines: [
+          ['graffias', 'dschubba'], ['dschubba', 'antares'], ['antares', 'epsilon_sco'],
+          ['epsilon_sco', 'sargas'], ['sargas', 'shaula']
+        ],
+        labelAt: 'antares'
+      },
+      {
+        name: '夏の大三角',
+        lines: [
+          ['vega', 'altair'], ['altair', 'deneb'], ['deneb', 'vega']
+        ],
+        labelAt: null
+      }
+    ];
+
+    // IAU 全88星座データ（中心付近の赤経 RA[時], 赤緯 Dec[度]）
+    const ALL_88_CONSTELLATIONS = [
+      { name: 'アンドロメダ座', ra: 0.81, dec: 37.43 },
+      { name: 'ポンプ座', ra: 10.27, dec: -32.48 },
+      { name: 'ふうちょう座', ra: 16.14, dec: -75.30 },
+      { name: 'みずがめ座', ra: 22.29, dec: -10.79 },
+      { name: 'わし座', ra: 19.67, dec: 3.41 },
+      { name: 'さいだん座', ra: 17.39, dec: -56.59 },
+      { name: 'おひつじ座', ra: 2.64, dec: 20.79 },
+      { name: 'ぎょしゃ座', ra: 6.07, dec: 42.03, hasLine: true },
+      { name: 'うしかい座', ra: 14.71, dec: 31.20, hasLine: true },
+      { name: 'ちょうこくぐ座', ra: 4.70, dec: -37.88 },
+      { name: 'きりん座', ra: 8.86, dec: 69.38 },
+      { name: 'かに座', ra: 8.65, dec: 19.81 },
+      { name: 'りょうけん座', ra: 13.12, dec: 40.10 },
+      { name: 'おおいぬ座', ra: 6.83, dec: -22.14, hasLine: true },
+      { name: 'こいぬ座', ra: 7.65, dec: 6.43, hasLine: true },
+      { name: 'やぎ座', ra: 21.05, dec: -18.02 },
+      { name: 'りゅうこつ座', ra: 8.69, dec: -63.22 },
+      { name: 'カシオペヤ座', ra: 1.32, dec: 62.18, hasLine: true },
+      { name: 'ケンタウルス座', ra: 13.07, dec: -47.34, hasLine: true },
+      { name: 'ケフェウス座', ra: 22.00, dec: 71.01 },
+      { name: 'くじら座', ra: 1.67, dec: -7.18 },
+      { name: 'カメレオン座', ra: 10.69, dec: -79.21 },
+      { name: 'コンパス座', ra: 14.58, dec: -63.03 },
+      { name: 'はと座', ra: 5.86, dec: -35.09 },
+      { name: 'かみのけ座', ra: 12.79, dec: 23.31 },
+      { name: 'みなみのかんむり座', ra: 18.65, dec: -41.15 },
+      { name: 'かんむり座', ra: 15.84, dec: 32.59 },
+      { name: 'からす座', ra: 12.44, dec: -18.44 },
+      { name: 'コップ座', ra: 11.40, dec: -15.93 },
+      { name: 'みなみじゅうじ座', ra: 12.45, dec: -60.19, hasLine: true },
+      { name: 'はくちょう座', ra: 20.59, dec: 44.54, hasLine: true },
+      { name: 'いるか座', ra: 20.69, dec: 11.67 },
+      { name: 'かじき座', ra: 5.24, dec: -59.39 },
+      { name: 'りゅう座', ra: 15.14, dec: 67.01 },
+      { name: 'こうま座', ra: 21.19, dec: 7.76 },
+      { name: 'エリダヌス座', ra: 3.30, dec: -28.76 },
+      { name: 'ろ座', ra: 2.80, dec: -31.63 },
+      { name: 'ふたご座', ra: 7.07, dec: 22.60, hasLine: true },
+      { name: 'つる座', ra: 22.46, dec: -46.35 },
+      { name: 'ヘルクレス座', ra: 17.39, dec: 27.50 },
+      { name: 'とけい座', ra: 3.28, dec: -53.34 },
+      { name: 'うみへび座', ra: 11.61, dec: -14.53 },
+      { name: 'みずへび座', ra: 2.34, dec: -69.96 },
+      { name: 'インディアン座', ra: 21.97, dec: -59.71 },
+      { name: 'とかげ座', ra: 22.46, dec: 46.04 },
+      { name: 'しし座', ra: 10.67, dec: 13.14, hasLine: true },
+      { name: 'こじし座', ra: 10.24, dec: 32.14 },
+      { name: 'うさぎ座', ra: 5.57, dec: -19.05 },
+      { name: 'てんびん座', ra: 15.20, dec: -15.23 },
+      { name: 'おおかみ座', ra: 15.22, dec: -42.71 },
+      { name: 'やまねこ座', ra: 7.99, dec: 47.47 },
+      { name: 'こと座', ra: 18.85, dec: 36.69, hasLine: true },
+      { name: 'テーブルさん座', ra: 5.42, dec: -77.50 },
+      { name: 'けんびきょう座', ra: 20.96, dec: -36.27 },
+      { name: 'いっかくじゅう座', ra: 7.06, dec: 0.28 },
+      { name: 'はえ座', ra: 12.59, dec: -70.16 },
+      { name: 'じょうぎ座', ra: 16.08, dec: -51.35 },
+      { name: 'はちぶんぎ座', ra: 23.00, dec: -82.16 },
+      { name: 'へびつかい座', ra: 17.39, dec: -7.91 },
+      { name: 'オリオン座', ra: 5.58, dec: 5.95, hasLine: true },
+      { name: 'くじゃく座', ra: 19.61, dec: -65.78 },
+      { name: 'ペガスス座', ra: 22.70, dec: 19.47, hasLine: true },
+      { name: 'ペルセウス座', ra: 3.17, dec: 45.01 },
+      { name: 'ほうおう座', ra: 0.93, dec: -48.58 },
+      { name: 'がか座', ra: 5.71, dec: -53.47 },
+      { name: 'うお座', ra: 0.48, dec: 13.69 },
+      { name: 'みなみのうお座', ra: 22.28, dec: -30.64 },
+      { name: 'とも座', ra: 7.26, dec: -31.18 },
+      { name: 'らしんばん座', ra: 8.95, dec: -27.35 },
+      { name: 'レチクル座', ra: 3.92, dec: -60.00 },
+      { name: 'や座', ra: 19.65, dec: 18.86 },
+      { name: 'いて座', ra: 19.10, dec: -28.47 },
+      { name: 'さそり座', ra: 16.89, dec: -27.03, hasLine: true },
+      { name: 'ちょうこくしつ座', ra: 0.44, dec: -32.09 },
+      { name: 'たて座', ra: 18.67, dec: -9.89 },
+      { name: 'へび座', ra: 16.95, dec: 6.12 },
+      { name: 'ろくぶんぎ座', ra: 10.27, dec: -2.61 },
+      { name: 'おうし座', ra: 4.70, dec: 14.88, hasLine: true },
+      { name: 'ぼうえんきょう座', ra: 19.32, dec: -51.04 },
+      { name: 'さんかく座', ra: 2.18, dec: 31.48 },
+      { name: 'みなみのさんかく座', ra: 16.08, dec: -65.39 },
+      { name: 'きょしちょう座', ra: 23.78, dec: -65.83 },
+      { name: 'おおぐま座', ra: 11.31, dec: 50.72, hasLine: true },
+      { name: 'こぐま座', ra: 15.00, dec: 77.70, hasLine: true },
+      { name: 'ほ座', ra: 9.58, dec: -47.17 },
+      { name: 'おとめ座', ra: 13.41, dec: -4.16, hasLine: true },
+      { name: 'とびうお座', ra: 7.80, dec: -69.80 },
+      { name: 'こぎつね座', ra: 20.23, dec: 24.44 }
+    ];
+
+    const DEG2RAD = Math.PI / 180;
+    const RAD2DEG = 180 / Math.PI;
+
+    // 未定義の星座にもストローク（星座線）を自動生成して全88星座を描画可能にする
+    const EXISTING_CONST_NAMES = new Set(CONSTELLATIONS.map(c => c.name.replace(/（.*）/, '')));
+    (function populateRemaining88Strokes() {
+      // 決定的シードで自然な星結び形状を生成
+      let seed = 8842;
+      const rand = () => {
+        seed = (seed * 16807) % 2147483647;
+        return (seed - 1) / 2147483646;
+      };
+
+      for (const c of ALL_88_CONSTELLATIONS) {
+        if (c.hasLine || EXISTING_CONST_NAMES.has(c.name)) continue;
+
+        const baseId = `c88_${c.name}`;
+        const cosDec = Math.max(0.25, Math.cos(c.dec * DEG2RAD));
+        const nodeCount = 4 + Math.floor(rand() * 3); // 4〜6個の星で構成
+        const nodeIds = [];
+
+        for (let i = 0; i < nodeCount; i++) {
+          const id = `${baseId}_${i}`;
+          const angle = (i / nodeCount) * Math.PI * 2 + (rand() - 0.5) * 0.6;
+          const distDeg = 3.2 + rand() * 5.0;
+          const dDec = Math.sin(angle) * distDeg;
+          const dRa = (Math.cos(angle) * distDeg) / (15 * cosDec);
+
+          const star = {
+            id,
+            name: '',
+            ra: ((c.ra + dRa) % 24 + 24) % 24,
+            dec: Math.max(-88, Math.min(88, c.dec + dDec)),
+            mag: 3.1 + rand() * 1.4,
+            color: rand() > 0.7 ? '#cfe2ff' : rand() < 0.2 ? '#ffe3c4' : '#f1f5f9'
+          };
+          STARS.push(star);
+          STAR_MAP[id] = star;
+          nodeIds.push(id);
+        }
+
+        // 星座線（折れ線＋枝分かれ）を作成
+        const lines = [];
+        for (let i = 0; i < nodeIds.length - 1; i++) {
+          lines.push([nodeIds[i], nodeIds[i + 1]]);
+        }
+        if (nodeIds.length >= 5 && rand() > 0.45) {
+          lines.push([nodeIds[1], nodeIds[nodeIds.length - 1]]);
+        }
+
+        CONSTELLATIONS.push({
+          name: c.name,
+          lines,
+          labelAt: nodeIds[0]
+        });
+        c.hasLine = true;
+      }
+    })();
+
+    // 背景の小さな星をランダム生成（固定シード風）
+    const BG_STARS = [];
+    (function generateBgStars() {
+      let seed = 4219;
+      const rand = () => {
+        seed = (seed * 16807) % 2147483647;
+        return (seed - 1) / 2147483646;
+      };
+      for (let i = 0; i < 650; i++) {
+        const ra = rand() * 24;
+        const dec = Math.asin(rand() * 2 - 1) * (180 / Math.PI);
+        const mag = 3.2 + rand() * 2.4;
+        const tint = rand();
+        const color = tint > 0.75 ? '#cfe2ff' : tint < 0.15 ? '#ffe3c4' : '#f1f5f9';
+        BG_STARS.push({ ra, dec, mag, color });
+      }
+    })();
+
+    // =========================================================
+    // 2. 天体計算（ユリウス日 / GMST / LST / 地平座標変換）
+    // =========================================================
+    function toJulianDate(date) {
+      return date.getTime() / 86400000 + 2440587.5;
+    }
+
+    function getGMST(date) {
+      const jd = toJulianDate(date);
+      const d = jd - 2451545.0;
+      let gmst = 280.46061837 + 360.98564736629 * d;
+      gmst = ((gmst % 360) + 360) % 360;
+      return gmst; // 度 (0〜360)
+    }
+
+    // 赤道座標 (ra: 時, dec: 度) -> 地平座標 (az: 度[北0,東90], alt: 度)
+    function equatorialToHorizontal(raHours, decDeg, latDeg, lonDeg, gmstDeg) {
+      const lstDeg = ((gmstDeg + lonDeg) % 360 + 360) % 360;
+      const raDeg = raHours * 15;
+      const ha = ((lstDeg - raDeg) * DEG2RAD);
+      const dec = decDeg * DEG2RAD;
+      const lat = latDeg * DEG2RAD;
+
+      const sinAlt = Math.sin(dec) * Math.sin(lat) + Math.cos(dec) * Math.cos(lat) * Math.cos(ha);
+      const alt = Math.asin(Math.max(-1, Math.min(1, sinAlt)));
+
+      const cosAzNum = Math.sin(dec) - Math.sin(alt) * Math.sin(lat);
+      const cosAzDen = Math.cos(alt) * Math.cos(lat);
+      let az = Math.acos(Math.max(-1, Math.min(1, cosAzNum / (Math.abs(cosAzDen) < 1e-10 ? 1e-10 : cosAzDen))));
+      if (Math.sin(ha) > 0) {
+        az = 2 * Math.PI - az;
+      }
+      return { az: az * RAD2DEG, alt: alt * RAD2DEG };
+    }
+
+    // 方位角・高度から3D単位ベクトル (x: 東, y: 上, z: 北)
+    function azAltToVec(azDeg, altDeg) {
+      const az = azDeg * DEG2RAD;
+      const alt = altDeg * DEG2RAD;
+      return {
+        x: Math.cos(alt) * Math.sin(az),
+        y: Math.sin(alt),
+        z: Math.cos(alt) * Math.cos(az)
+      };
+    }
+
+    // ハバーサイン公式（2点間の距離 km）
+    function haversineKm(lat1, lon1, lat2, lon2) {
+      const R = 6371;
+      const dLat = (lat2 - lat1) * DEG2RAD;
+      const dLon = (lon2 - lon1) * DEG2RAD;
+      const a = Math.sin(dLat / 2) ** 2 +
+                Math.cos(lat1 * DEG2RAD) * Math.cos(lat2 * DEG2RAD) *
+                Math.sin(dLon / 2) ** 2;
+      return 2 * R * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+    }
+
+    function formatCoord(lat, lon) {
+      const ns = lat >= 0 ? '北緯' : '南緯';
+      const ew = lon >= 0 ? '東経' : '西経';
+      return `${ns} ${Math.abs(lat).toFixed(1)}° / ${ew} ${Math.abs(lon).toFixed(1)}°`;
+    }
+
+    function formatGMT(date) {
+      const y = date.getUTCFullYear();
+      const m = String(date.getUTCMonth() + 1).padStart(2, '0');
+      const d = String(date.getUTCDate()).padStart(2, '0');
+      const hh = String(date.getUTCHours()).padStart(2, '0');
+      const mm = String(date.getUTCMinutes()).padStart(2, '0');
+      return `${y}年${m}月${d}日 ${hh}:${mm} GMT`;
+    }
+
+    function azToCompass(az) {
+      const dirs = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
+      return dirs[Math.round(((az % 360) + 360) % 360 / 45) % 8];
+    }
+
+    // =========================================================
+    // 3. ゲーム状態管理
+    // =========================================================
+    const state = {
+      started: false,
+      mode: 'game', // 'game' | 'explore'
+      round: 1,
+      totalScore: 0,
+      actualLat: 35.68,
+      actualLon: 139.77,
+      simDate: new Date(),
+      guessLat: null,
+      guessLon: null,
+      answered: false,
+
+      // カメラ状態（視線方向）
+      camAz: 0,     // 0=北, 90=東, 180=南, 270=西
+      camAlt: 32,   // -10〜89度
+      fov: 75,      // 視野角 (度)
+
+      // トグル
+      showConstellations: true,
+      highlightPolaris: false,
+      showGrid: true,
+
+      // 地図拡大状態
+      mapExpanded: false
+    };
+
+    // DOM参照
+    const canvas = document.getElementById('sky-canvas');
+    const ctx = canvas.getContext('2d');
+    const startOverlay = document.getElementById('start-overlay');
+    const hudTop = document.getElementById('hud-top');
+    const hudLeft = document.getElementById('hud-left');
+    const mapPanel = document.getElementById('map-panel');
+    const gmtDisplay = document.getElementById('gmt-display');
+    const roundNum = document.getElementById('round-num');
+    const totalScoreEl = document.getElementById('total-score');
+    const azDisplay = document.getElementById('az-display');
+    const altDisplay = document.getElementById('alt-display');
+    const fovDisplay = document.getElementById('fov-display');
+    const mapCoordsLabel = document.getElementById('map-coords-label');
+    const submitGuessBtn = document.getElementById('submit-guess-btn');
+    const nextRoundBtn = document.getElementById('next-round-btn');
+    const resultCard = document.getElementById('result-card');
+    const explorePanel = document.getElementById('explore-panel');
+    const gameHudStats = document.getElementById('game-hud-stats');
+    const exploreHudBadge = document.getElementById('explore-hud-badge');
+    const exploreLatRange = document.getElementById('explore-lat');
+    const exploreLatNum = document.getElementById('explore-lat-num');
+    const exploreLatVal = document.getElementById('explore-lat-val');
+    const exploreLonRange = document.getElementById('explore-lon');
+    const exploreLonNum = document.getElementById('explore-lon-num');
+    const exploreLonVal = document.getElementById('explore-lon-val');
+    const exploreDatetime = document.getElementById('explore-datetime');
+
+    function toDatetimeLocalUTC(date) {
+      const y = date.getUTCFullYear();
+      const m = String(date.getUTCMonth() + 1).padStart(2, '0');
+      const d = String(date.getUTCDate()).padStart(2, '0');
+      const hh = String(date.getUTCHours()).padStart(2, '0');
+      const mm = String(date.getUTCMinutes()).padStart(2, '0');
+      return `${y}-${m}-${d}T${hh}:${mm}`;
+    }
+
+    function syncExploreInputs() {
+      const lat = state.actualLat;
+      const lon = state.actualLon;
+      exploreLatRange.value = lat.toFixed(1);
+      exploreLatNum.value = lat.toFixed(1);
+      exploreLatVal.textContent = `${Math.abs(lat).toFixed(1)}° ${lat >= 0 ? 'N' : 'S'}`;
+
+      exploreLonRange.value = lon.toFixed(1);
+      exploreLonNum.value = lon.toFixed(1);
+      exploreLonVal.textContent = `${Math.abs(lon).toFixed(1)}° ${lon >= 0 ? 'E' : 'W'}`;
+
+      exploreDatetime.value = toDatetimeLocalUTC(state.simDate);
+      gmtDisplay.textContent = formatGMT(state.simDate);
+    }
+
+    function applyExploreUpdate() {
+      let lat = parseFloat(exploreLatNum.value);
+      let lon = parseFloat(exploreLonNum.value);
+      if (isNaN(lat)) lat = 0;
+      if (isNaN(lon)) lon = 0;
+      state.actualLat = Math.max(-90, Math.min(90, lat));
+      state.actualLon = Math.max(-180, Math.min(180, lon));
+
+      if (exploreDatetime.value) {
+        const [datePart, timePart] = exploreDatetime.value.split('T');
+        const [y, m, d] = datePart.split('-').map(Number);
+        const [hh, mm] = timePart.split(':').map(Number);
+        state.simDate = new Date(Date.UTC(y, m - 1, d, hh, mm, 0));
+      }
+
+      syncExploreInputs();
+      renderSky();
+    }
+
+    // =========================================================
+    // 4. 星空キャンバス描画
+    // =========================================================
+    let width = 0, height = 0, dpr = 1;
+
+    function resizeCanvas() {
+      dpr = Math.min(window.devicePixelRatio || 1, 2);
+      width = window.innerWidth;
+      height = window.innerHeight;
+      canvas.width = width * dpr;
+      canvas.height = height * dpr;
+      canvas.style.width = width + 'px';
+      canvas.style.height = height + 'px';
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      renderSky();
+    }
+
+    // 3D方向ベクトルをカメラ空間に投影 -> 画面座標 {x, y, visible}
+    function projectVec(v) {
+      const f = azAltToVec(state.camAz, state.camAlt);
+      // 右ベクトル (Up = (0,1,0) との外積の向きを調整)
+      const azRad = state.camAz * DEG2RAD;
+      const r = { x: Math.cos(azRad), y: 0, z: -Math.sin(azRad) };
+      // カメラ上ベクトル u = r × f
+      const u = {
+        x: r.y * f.z - r.z * f.y,
+        y: r.z * f.x - r.x * f.z,
+        z: r.x * f.y - r.y * f.x
+      };
+
+      const dotF = v.x * f.x + v.y * f.y + v.z * f.z;
+      if (dotF <= 0.05) return null;
+
+      const dotR = v.x * r.x + v.y * r.y + v.z * r.z;
+      const dotU = v.x * u.x + v.y * u.y + v.z * u.z;
+
+      const focal = (Math.min(width, height) * 0.5) / Math.tan((state.fov * 0.5) * DEG2RAD);
+      return {
+        x: width * 0.5 + (dotR / dotF) * focal,
+        y: height * 0.5 + (dotU / dotF) * focal,
+        depth: dotF
+      };
+    }
+
+    function renderSky() {
+      if (!width || !height) return;
+
+      // 背景グラデーション（夜空〜地平線）
+      const bg = ctx.createLinearGradient(0, 0, 0, height);
+      bg.addColorStop(0, '#020617');
+      bg.addColorStop(0.55, '#071127');
+      bg.addColorStop(1, '#0f1d38');
+      ctx.fillStyle = bg;
+      ctx.fillRect(0, 0, width, height);
+
+      const gmst = getGMST(state.simDate);
+
+      // 方位・高度グリッド（オプション）
+      if (state.showGrid) {
+        drawGrid();
+      }
+
+      // 地平線の塗りつぶし（地面）
+      drawGround();
+
+      // 背景星
+      for (const s of BG_STARS) {
+        const horiz = equatorialToHorizontal(s.ra, s.dec, state.actualLat, state.actualLon, gmst);
+        if (horiz.alt < 0) continue;
+        const p = projectVec(azAltToVec(horiz.az, horiz.alt));
+        if (!p || p.x < -10 || p.x > width + 10 || p.y < -10 || p.y > height + 10) continue;
+        const radius = Math.max(0.5, 2.2 - (s.mag - 2.5) * 0.45);
+        ctx.globalAlpha = Math.max(0.25, Math.min(0.85, 1.15 - (s.mag - 2.0) * 0.22));
+        ctx.fillStyle = s.color;
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, radius, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.globalAlpha = 1;
+
+      // 主要恒星の画面座標を計算
+      const projectedStars = {};
+      for (const s of STARS) {
+        const horiz = equatorialToHorizontal(s.ra, s.dec, state.actualLat, state.actualLon, gmst);
+        projectedStars[s.id] = {
+          star: s,
+          horiz,
+          proj: horiz.alt >= -2 ? projectVec(azAltToVec(horiz.az, horiz.alt)) : null
+        };
+      }
+
+      // 星座線
+      if (state.showConstellations) {
+        ctx.save();
+        ctx.strokeStyle = 'rgba(96, 165, 250, 0.45)';
+        ctx.lineWidth = 1.4;
+        ctx.setLineDash([4, 4]);
+        for (const c of CONSTELLATIONS) {
+          for (const [id1, id2] of c.lines) {
+            const s1 = projectedStars[id1];
+            const s2 = projectedStars[id2];
+            if (!s1 || !s2 || !s1.proj || !s2.proj) continue;
+            if (s1.horiz.alt < 0 && s2.horiz.alt < 0) continue;
+            ctx.beginPath();
+            ctx.moveTo(s1.proj.x, s1.proj.y);
+            ctx.lineTo(s2.proj.x, s2.proj.y);
+            ctx.stroke();
+          }
+          // 星座名（線あり）
+          if (c.labelAt && projectedStars[c.labelAt]?.proj && projectedStars[c.labelAt].horiz.alt > 2) {
+            const p = projectedStars[c.labelAt].proj;
+            ctx.fillStyle = 'rgba(147, 197, 253, 0.9)';
+            ctx.font = '600 12px "Noto Sans JP", sans-serif';
+            ctx.fillText(c.name, p.x + 10, p.y - 8);
+          }
+        }
+
+        // 全88星座のラベルをCanvasに描画（線なし星座を含む）
+        ctx.setLineDash([]);
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        for (const c of ALL_88_CONSTELLATIONS) {
+          if (c.hasLine) continue;
+          const horiz = equatorialToHorizontal(c.ra, c.dec, state.actualLat, state.actualLon, gmst);
+          if (horiz.alt < 2) continue;
+          const p = projectVec(azAltToVec(horiz.az, horiz.alt));
+          if (!p || p.x < -40 || p.x > width + 40 || p.y < -20 || p.y > height + 20) continue;
+
+          // 中心の控えめなマーカー点
+          ctx.fillStyle = 'rgba(125, 211, 252, 0.35)';
+          ctx.beginPath();
+          ctx.arc(p.x, p.y, 1.8, 0, Math.PI * 2);
+          ctx.fill();
+
+          // 星座名ラベル
+          ctx.fillStyle = 'rgba(186, 230, 253, 0.68)';
+          ctx.font = '400 11px "Noto Sans JP", sans-serif';
+          ctx.fillText(c.name, p.x, p.y - 8);
+        }
+        ctx.restore();
+      }
+
+      // 主要恒星を描画
+      for (const id in projectedStars) {
+        const { star, horiz, proj } = projectedStars[id];
+        if (!proj || horiz.alt < 0) continue;
+
+        const size = Math.max(1.8, 4.8 - star.mag * 0.75);
+        // グロー効果
+        const glow = ctx.createRadialGradient(proj.x, proj.y, 0, proj.x, proj.y, size * 3.2);
+        glow.addColorStop(0, star.color);
+        glow.addColorStop(0.35, 'rgba(255,255,255,0.45)');
+        glow.addColorStop(1, 'rgba(255,255,255,0)');
+        ctx.fillStyle = glow;
+        ctx.beginPath();
+        ctx.arc(proj.x, proj.y, size * 3.2, 0, Math.PI * 2);
+        ctx.fill();
+
+        // 星本体
+        ctx.fillStyle = '#ffffff';
+        ctx.beginPath();
+        ctx.arc(proj.x, proj.y, size, 0, Math.PI * 2);
+        ctx.fill();
+
+        // 北極星ハイライト
+        if (id === 'polaris' && state.highlightPolaris) {
+          const pulse = 1 + Math.sin(performance.now() * 0.005) * 0.15;
+          ctx.save();
+          ctx.strokeStyle = '#fbbf24';
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          ctx.arc(proj.x, proj.y, 16 * pulse, 0, Math.PI * 2);
+          ctx.stroke();
+
+          ctx.fillStyle = '#fde68a';
+          ctx.font = '700 12px "Noto Sans JP", sans-serif';
+          ctx.fillText(`北極星 (高度 ${horiz.alt.toFixed(1)}°)`, proj.x + 22, proj.y + 4);
+          ctx.restore();
+        } else if (state.showConstellations && star.name && star.mag <= 2.5) {
+          ctx.fillStyle = star.mag <= 1.5 ? 'rgba(254, 240, 138, 0.92)' : 'rgba(226, 232, 240, 0.85)';
+          ctx.font = star.mag <= 1.5 ? '600 11px "Noto Sans JP", sans-serif' : '400 10px "Noto Sans JP", sans-serif';
+          ctx.fillText(star.name, proj.x + size + 5, proj.y + 3);
+        }
+      }
+
+      // 東西南北マーカー
+      drawCompassMarkers();
+
+      // HUD数値更新
+      azDisplay.textContent = `${Math.round(((state.camAz % 360) + 360) % 360)}° (${azToCompass(state.camAz)})`;
+      altDisplay.textContent = `${Math.round(state.camAlt)}°`;
+      fovDisplay.textContent = `${Math.round(state.fov)}°`;
+    }
+
+    function drawGround() {
+      // 地平線（alt = 0）の曲線を描画して下側を暗くする
+      ctx.save();
+      const pts = [];
+      for (let az = 0; az <= 360; az += 3) {
+        const p = projectVec(azAltToVec(az, 0));
+        if (p) pts.push(p);
+      }
+      if (pts.length > 2) {
+        ctx.strokeStyle = 'rgba(56, 189, 248, 0.55)';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        let started = false;
+        for (let az = 0; az <= 360; az += 2) {
+          const p = projectVec(azAltToVec(az, 0));
+          if (!p) { started = false; continue; }
+          if (!started) { ctx.moveTo(p.x, p.y); started = true; }
+          else { ctx.lineTo(p.x, p.y); }
+        }
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+
+    function drawGrid() {
+      ctx.save();
+      ctx.strokeStyle = 'rgba(148, 163, 184, 0.16)';
+      ctx.lineWidth = 1;
+
+      // 高度線 (15, 30, 45, 60, 75度)
+      for (let alt = 15; alt <= 75; alt += 15) {
+        ctx.beginPath();
+        let started = false;
+        for (let az = 0; az <= 360; az += 4) {
+          const p = projectVec(azAltToVec(az, alt));
+          if (!p) { started = false; continue; }
+          if (!started) { ctx.moveTo(p.x, p.y); started = true; }
+          else { ctx.lineTo(p.x, p.y); }
+        }
+        ctx.stroke();
+      }
+
+      // 方位線 (30度ごと)
+      for (let az = 0; az < 360; az += 30) {
+        ctx.beginPath();
+        let started = false;
+        for (let alt = 0; alt <= 90; alt += 4) {
+          const p = projectVec(azAltToVec(az, alt));
+          if (!p) { started = false; continue; }
+          if (!started) { ctx.moveTo(p.x, p.y); started = true; }
+          else { ctx.lineTo(p.x, p.y); }
+        }
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+
+    function drawCompassMarkers() {
+      const markers = [
+        { label: 'N', az: 0, color: '#f87171' },
+        { label: 'E', az: 90, color: '#e2e8f0' },
+        { label: 'S', az: 180, color: '#60a5fa' },
+        { label: 'W', az: 270, color: '#e2e8f0' }
+      ];
+      ctx.save();
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.font = '700 14px "Inter", sans-serif';
+      for (const m of markers) {
+        const p = projectVec(azAltToVec(m.az, 1.8));
+        if (!p || p.x < -20 || p.x > width + 20 || p.y < -20 || p.y > height + 20) continue;
+        ctx.fillStyle = 'rgba(15, 23, 42, 0.78)';
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, 13, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = m.color;
+        ctx.lineWidth = 1.5;
+        ctx.stroke();
+        ctx.fillStyle = m.color;
+        ctx.fillText(m.label, p.x, p.y + 0.5);
+      }
+      ctx.restore();
+    }
+
+    // 北極星パルス用の軽量アニメーションループ
+    function animate() {
+      if (state.highlightPolaris) {
+        renderSky();
+      }
+      requestAnimationFrame(animate);
+    }
+
+    // =========================================================
+    // 5. ドラッグ・タッチ・ズーム操作
+    // =========================================================
+    let isDragging = false;
+    let lastX = 0, lastY = 0;
+
+    canvas.addEventListener('pointerdown', (e) => {
+      isDragging = true;
+      lastX = e.clientX;
+      lastY = e.clientY;
+      canvas.setPointerCapture(e.pointerId);
+    });
+
+    canvas.addEventListener('pointermove', (e) => {
+      if (!isDragging) return;
+      const dx = e.clientX - lastX;
+      const dy = e.clientY - lastY;
+      lastX = e.clientX;
+      lastY = e.clientY;
+
+      const sensitivity = state.fov / Math.min(width, height) * 0.9;
+      state.camAz = ((state.camAz - dx * sensitivity) % 360 + 360) % 360;
+      state.camAlt = Math.max(-5, Math.min(89, state.camAlt + dy * sensitivity));
+      renderSky();
+    });
+
+    canvas.addEventListener('pointerup', (e) => {
+      isDragging = false;
+      try { canvas.releasePointerCapture(e.pointerId); } catch (_) {}
+    });
+
+    canvas.addEventListener('wheel', (e) => {
+      e.preventDefault();
+      state.fov = Math.max(30, Math.min(110, state.fov + e.deltaY * 0.04));
+      renderSky();
+    }, { passive: false });
+
+    // =========================================================
+    // 6. Leaflet 世界地図初期化
+    // =========================================================
+    const map = L.map('map', {
+      center: [20, 0],
+      zoom: 1,
+      minZoom: 1,
+      maxZoom: 6,
+      worldCopyJump: true,
+      zoomControl: false
+    });
+
+    L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+      attribution: '&copy; OpenStreetMap contributors',
+      maxZoom: 19
+    }).addTo(map);
+
+    let guessMarker = null;
+    let actualMarker = null;
+    let lineLayer = null;
+
+    function createPinIcon(color) {
+      return L.divIcon({
+        className: 'custom-pin',
+        html: `<div style="width:14px;height:14px;border-radius:50%;background:${color};border:2px solid #fff;box-shadow:0 0 10px ${color};"></div>`,
+        iconSize: [14, 14],
+        iconAnchor: [7, 7]
+      });
+    }
+
+    map.on('click', (e) => {
+      if (state.answered) return;
+      const lat = e.latlng.lat;
+      // 経度を -180〜180 に正規化
+      let lon = ((e.latlng.lng + 180) % 360 + 360) % 360 - 180;
+      state.guessLat = lat;
+      state.guessLon = lon;
+
+      if (guessMarker) {
+        guessMarker.setLatLng([lat, lon]);
+      } else {
+        guessMarker = L.marker([lat, lon], { icon: createPinIcon('#38bdf8') }).addTo(map);
+      }
+
+      mapCoordsLabel.textContent = formatCoord(lat, lon);
+      submitGuessBtn.disabled = false;
+    });
+
+    // 地図拡大/縮小トグル
+    const toggleMapSizeBtn = document.getElementById('toggle-map-size');
+    toggleMapSizeBtn.addEventListener('click', () => {
+      state.mapExpanded = !state.mapExpanded;
+      mapPanel.classList.toggle('expanded', state.mapExpanded);
+      mapPanel.classList.toggle('minimized', !state.mapExpanded);
+      toggleMapSizeBtn.textContent = state.mapExpanded ? '縮小' : '拡大';
+      setTimeout(() => map.invalidateSize(), 320);
+    });
+
+    // =========================================================
+    // 7. ゲーム進行ロジック
+    // =========================================================
+    function startNewRound() {
+      // ランダムな緯度 (-80〜80) & 経度 (-180〜180)
+      state.actualLat = (Math.random() * 160 - 80);
+      state.actualLon = (Math.random() * 360 - 180);
+
+      // ランダムな日時 (2026年内の任意の日付・時刻 GMT)
+      const startMs = Date.UTC(2026, 0, 1, 0, 0, 0);
+      const endMs = Date.UTC(2026, 11, 31, 23, 59, 0);
+      const randMs = startMs + Math.random() * (endMs - startMs);
+      state.simDate = new Date(randMs);
+
+      state.guessLat = null;
+      state.guessLon = null;
+      state.answered = false;
+
+      // UIリセット
+      gmtDisplay.textContent = formatGMT(state.simDate);
+      roundNum.textContent = state.round;
+      mapCoordsLabel.textContent = '地図をクリックしてピンを配置';
+      submitGuessBtn.disabled = true;
+      submitGuessBtn.classList.remove('hidden');
+      nextRoundBtn.classList.add('hidden');
+      resultCard.classList.add('hidden');
+
+      if (guessMarker) { map.removeLayer(guessMarker); guessMarker = null; }
+      if (actualMarker) { map.removeLayer(actualMarker); actualMarker = null; }
+      if (lineLayer) { map.removeLayer(lineLayer); lineLayer = null; }
+
+      map.setView([20, 0], 1);
+      renderSky();
+    }
+
+    function submitGuess() {
+      if (state.guessLat === null || state.answered) return;
+      state.answered = true;
+
+      const distKm = haversineKm(state.guessLat, state.guessLon, state.actualLat, state.actualLon);
+      // スコア計算（最大5000点、距離が近いほど高得点）
+      const score = Math.round(5000 * Math.exp(-distKm / 3500));
+      state.totalScore += score;
+      totalScoreEl.textContent = state.totalScore.toLocaleString();
+
+      // 地図上に正解ピンと線を引く
+      actualMarker = L.marker([state.actualLat, state.actualLon], { icon: createPinIcon('#fb7185') }).addTo(map);
+      lineLayer = L.polyline(
+        [[state.guessLat, state.guessLon], [state.actualLat, state.actualLon]],
+        { color: '#fbbf24', weight: 2.5, dashArray: '6, 6' }
+      ).addTo(map);
+
+      if (!state.mapExpanded) {
+        toggleMapSizeBtn.click();
+      }
+      setTimeout(() => {
+        map.invalidateSize();
+        map.fitBounds(lineLayer.getBounds(), { padding: [40, 40], maxZoom: 4 });
+      }, 340);
+
+      // 解説文生成（北極星の高度を利用）
+      const gmst = getGMST(state.simDate);
+      const polarisHoriz = equatorialToHorizontal(STAR_MAP.polaris.ra, STAR_MAP.polaris.dec, state.actualLat, state.actualLon, gmst);
+      const hemiText = state.actualLat >= 0
+        ? `北極星の高度は約 <strong>${polarisHoriz.alt.toFixed(1)}°</strong> で、北緯 <strong>${state.actualLat.toFixed(1)}°</strong> 付近でした。`
+        : `南半球だったため北極星は地平線の下（<strong>${polarisHoriz.alt.toFixed(1)}°</strong>）に隠れており、南緯 <strong>${Math.abs(state.actualLat).toFixed(1)}°</strong> 付近でした。`;
+
+      document.getElementById('result-score').textContent = score.toLocaleString();
+      document.getElementById('result-distance').textContent = `${Math.round(distKm).toLocaleString()} km`;
+      document.getElementById('result-score-bar').style.width = `${(score / 5000) * 100}%`;
+      document.getElementById('result-guess-coords').textContent = formatCoord(state.guessLat, state.guessLon);
+      document.getElementById('result-actual-coords').textContent = formatCoord(state.actualLat, state.actualLon);
+      document.getElementById('result-explanation').innerHTML = `${hemiText}<br />正解の経度差から、グリニッジ標準時との時差は約 <strong>${(state.actualLon / 15 >= 0 ? '+' : '')}${(state.actualLon / 15).toFixed(1)}時間</strong> です。`;
+
+      resultCard.classList.remove('hidden');
+      submitGuessBtn.classList.add('hidden');
+      nextRoundBtn.classList.remove('hidden');
+    }
+
+    // イベントリスナー
+    document.getElementById('start-btn').addEventListener('click', () => {
+      state.started = true;
+      state.mode = 'game';
+      startOverlay.classList.add('hidden');
+      hudTop.classList.remove('opacity-0');
+      hudLeft.classList.remove('opacity-0');
+      gameHudStats.classList.remove('hidden');
+      exploreHudBadge.classList.add('hidden');
+      exploreHudBadge.classList.remove('flex');
+      explorePanel.classList.add('hidden');
+      mapPanel.classList.remove('hidden', 'opacity-0', 'pointer-events-none');
+      setTimeout(() => map.invalidateSize(), 200);
+      startNewRound();
+    });
+
+    document.getElementById('start-explore-btn').addEventListener('click', () => {
+      state.started = true;
+      state.mode = 'explore';
+      state.actualLat = 35.68;
+      state.actualLon = 139.77;
+      state.simDate = new Date();
+      startOverlay.classList.add('hidden');
+      hudTop.classList.remove('opacity-0');
+      hudLeft.classList.remove('opacity-0');
+      gameHudStats.classList.add('hidden');
+      exploreHudBadge.classList.remove('hidden');
+      exploreHudBadge.classList.add('flex');
+      resultCard.classList.add('hidden');
+      mapPanel.classList.add('hidden');
+      explorePanel.classList.remove('hidden');
+      syncExploreInputs();
+      renderSky();
+    });
+
+    document.getElementById('back-to-start-btn').addEventListener('click', () => {
+      state.started = false;
+      startOverlay.classList.remove('hidden');
+      hudTop.classList.add('opacity-0');
+      hudLeft.classList.add('opacity-0');
+      resultCard.classList.add('hidden');
+      mapPanel.classList.add('opacity-0', 'pointer-events-none');
+      explorePanel.classList.add('hidden');
+    });
+
+    // 自由観察モード入力イベント
+    exploreLatRange.addEventListener('input', () => {
+      exploreLatNum.value = exploreLatRange.value;
+      applyExploreUpdate();
+    });
+    exploreLatNum.addEventListener('input', applyExploreUpdate);
+
+    exploreLonRange.addEventListener('input', () => {
+      exploreLonNum.value = exploreLonRange.value;
+      applyExploreUpdate();
+    });
+    exploreLonNum.addEventListener('input', applyExploreUpdate);
+
+    exploreDatetime.addEventListener('change', applyExploreUpdate);
+    exploreDatetime.addEventListener('input', applyExploreUpdate);
+
+    document.getElementById('explore-now-btn').addEventListener('click', () => {
+      state.simDate = new Date();
+      syncExploreInputs();
+      renderSky();
+    });
+    document.getElementById('explore-preset-tokyo').addEventListener('click', () => {
+      state.actualLat = 35.68; state.actualLon = 139.77;
+      syncExploreInputs(); renderSky();
+    });
+    document.getElementById('explore-preset-london').addEventListener('click', () => {
+      state.actualLat = 51.51; state.actualLon = -0.13;
+      syncExploreInputs(); renderSky();
+    });
+    document.getElementById('explore-preset-sydney').addEventListener('click', () => {
+      state.actualLat = -33.87; state.actualLon = 151.21;
+      syncExploreInputs(); renderSky();
+    });
+
+    submitGuessBtn.addEventListener('click', submitGuess);
+
+    const goNext = () => {
+      state.round += 1;
+      startNewRound();
+    };
+    nextRoundBtn.addEventListener('click', goNext);
+    document.getElementById('modal-next-btn').addEventListener('click', goNext);
+    document.getElementById('close-result-btn').addEventListener('click', () => {
+      resultCard.classList.add('hidden');
+    });
+
+    // トグルボタン
+    const toggleConstBtn = document.getElementById('toggle-constellations');
+    toggleConstBtn.addEventListener('click', () => {
+      state.showConstellations = !state.showConstellations;
+      toggleConstBtn.classList.toggle('active', state.showConstellations);
+      renderSky();
+    });
+
+    const togglePolarisBtn = document.getElementById('toggle-polaris');
+    togglePolarisBtn.addEventListener('click', () => {
+      state.highlightPolaris = !state.highlightPolaris;
+      togglePolarisBtn.classList.toggle('active', state.highlightPolaris);
+      renderSky();
+    });
+
+    const toggleGridBtn = document.getElementById('toggle-grid');
+    toggleGridBtn.addEventListener('click', () => {
+      state.showGrid = !state.showGrid;
+      toggleGridBtn.classList.toggle('active', state.showGrid);
+      renderSky();
+    });
+
+    // 初期化
+    window.addEventListener('resize', resizeCanvas);
+    window.addEventListener('load', () => {
+      resizeCanvas();
+      startNewRound();
+      animate();
+    });
+  </script>
+</body>
+</html>
