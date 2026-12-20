@@ -1,0 +1,3499 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>SkyGuesser - 星空と時刻から現在地を当てよう</title>
+  <!-- Tailwind CSS -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <!-- Google Fonts: Inter & Noto Sans JP -->
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Noto+Sans+JP:wght@400;500;700&display=swap" rel="stylesheet" />
+  <!-- Leaflet.js for Interactive World Map -->
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <style>
+    * {
+      box-sizing: border-box;
+      user-select: none;
+      -webkit-user-select: none;
+    }
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background-color: #030712;
+      font-family: 'Inter', 'Noto Sans JP', sans-serif;
+      color: #f8fafc;
+    }
+    #sky-canvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+      cursor: grab;
+      touch-action: none;
+    }
+    #sky-canvas:active {
+      cursor: grabbing;
+    }
+    /* 日時ドック（自由観察モード） */
+    #time-dock { position: fixed; left: 50%; transform: translateX(-50%); top: 68px; width: min(94vw, 540px); }
+    @media (min-width: 1024px) {
+      #time-dock { top: auto; bottom: 12px; width: clamp(400px, calc(100vw - 620px), 540px); }
+    }
+    #time-dock canvas { display: block; width: 100%; touch-action: none; cursor: ew-resize; border-radius: 10px; }
+    #time-dock .td-chip { padding: 4px 8px; border-radius: 8px; border: 1px solid rgba(100,116,139,.6); background: rgba(30,41,59,.7); color: #cbd5e1; white-space: nowrap; transition: background .15s, border-color .15s; }
+    #time-dock .td-chip:hover { background: rgba(51,65,85,.9); }
+    #time-dock .td-chip.on { background: rgba(14,165,233,.28); border-color: rgba(56,189,248,.8); color: #e0f2fe; }
+    #time-dock .td-btn { min-width: 38px; height: 34px; border-radius: 10px; border: 1px solid rgba(100,116,139,.6); background: rgba(30,41,59,.75); color: #e2e8f0; font-size: 15px; line-height: 1; transition: background .15s, transform .05s; }
+    #time-dock .td-btn:hover { background: rgba(51,65,85,.95); }
+    #time-dock .td-btn:active { transform: scale(.94); }
+    #time-dock .td-btn.on { background: rgba(16,185,129,.3); border-color: rgba(52,211,153,.85); color: #d1fae5; }
+    /* グラスモーフィズム共通スタイル */
+    .glass-panel {
+      background: rgba(15, 23, 42, 0.72);
+      backdrop-filter: blur(12px);
+      -webkit-backdrop-filter: blur(12px);
+      border: 1px solid rgba(148, 163, 184, 0.22);
+      box-shadow: 0 8px 32px rgba(0, 0, 0, 0.45);
+    }
+    /* 地図パネルの拡大・縮小トランジション */
+    #map-panel {
+      transition: width 0.3s cubic-bezier(0.22, 1, 0.36, 1),
+                  height 0.3s cubic-bezier(0.22, 1, 0.36, 1),
+                  transform 0.3s ease;
+    }
+    #map-panel.minimized {
+      width: 280px;
+      height: 200px;
+    }
+    #map-panel.expanded {
+      width: min(92vw, 680px);
+      height: min(65vh, 480px);
+    }
+    @media (max-width: 640px) {
+      #map-panel.minimized {
+        width: 210px;
+        height: 155px;
+      }
+      #map-panel.expanded {
+        width: 94vw;
+        height: 56vh;
+      }
+    }
+    /* Leafletのダークモード調整 */
+    .leaflet-container {
+      background: #0b132b !important;
+      font-family: 'Inter', 'Noto Sans JP', sans-serif !important;
+    }
+    .leaflet-control-attribution {
+      font-size: 9px !important;
+      background: rgba(15, 23, 42, 0.75) !important;
+      color: #94a3b8 !important;
+    }
+    .leaflet-control-attribution a {
+      color: #60a5fa !important;
+    }
+    /* カスタムピンアイコン */
+    .custom-pin {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      border-radius: 50%;
+      border: 2px solid #ffffff;
+      box-shadow: 0 0 12px rgba(0,0,0,0.6);
+    }
+    .toggle-btn.active {
+      background: linear-gradient(135deg, rgba(56, 189, 248, 0.32), rgba(99, 102, 241, 0.35));
+      border-color: rgba(56, 189, 248, 0.85);
+      color: #e0f2fe;
+      box-shadow: 0 0 14px rgba(56, 189, 248, 0.3);
+    }
+  </style>
+</head>
+<body class="relative w-full h-full overflow-hidden">
+
+  <!-- 星空キャンバス（全画面） -->
+  <canvas id="sky-canvas"></canvas>
+
+  <!-- スタート画面オーバーレイ -->
+  <div id="start-overlay" class="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/75 backdrop-blur-sm">
+    <div class="glass-panel rounded-3xl p-8 max-w-lg w-full text-center border border-sky-400/30">
+      <div class="inline-flex items-center justify-center w-16 h-16 rounded-2xl bg-gradient-to-br from-sky-500/30 to-indigo-600/30 border border-sky-400/40 mb-5 shadow-lg shadow-sky-900/40">
+        <svg class="w-9 h-9 text-sky-300" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24">
+          <path stroke-linecap="round" stroke-linejoin="round" d="M12 3l1.9 5.8h6.1l-4.9 3.6 1.9 5.8-5-3.6-5 3.6 1.9-5.8-4.9-3.6h6.1z" />
+        </svg>
+      </div>
+      <h1 class="text-4xl font-bold tracking-tight bg-gradient-to-r from-sky-200 via-white to-indigo-200 bg-clip-text text-transparent mb-2">
+        SkyGuesser
+      </h1>
+      <p class="text-slate-300 text-sm sm:text-base mb-6 leading-relaxed">
+        ランダムな地球上のどこかの夜空と、グリニッジ標準時（GMT）が表示されます。<br />
+        北極星の高度や星座の見え方から、<strong class="text-sky-300">緯度と経度</strong>を推測しましょう。
+      </p>
+      <button id="start-btn" class="w-full py-3.5 px-6 rounded-2xl font-bold text-base bg-gradient-to-r from-sky-500 to-indigo-600 hover:from-sky-400 hover:to-indigo-500 text-white shadow-lg shadow-sky-900/50 transition transform hover:scale-[1.01] active:scale-[0.99] mb-2.5">
+        ゲームスタート（全5ラウンド）
+      </button>
+      <button id="start-explore-btn" class="w-full py-3 px-6 rounded-2xl font-semibold text-sm bg-slate-800/80 hover:bg-slate-700/80 border border-sky-400/40 text-sky-200 transition transform hover:scale-[1.01] active:scale-[0.99] mb-2.5">
+        自由観察モード（緯度・経度・時刻を指定）
+      </button>
+      <button id="open-settings-start-btn" class="w-full py-2 px-4 rounded-xl font-medium text-xs bg-slate-900/70 hover:bg-slate-800 border border-slate-600/70 text-slate-300 transition flex items-center justify-center gap-1.5">
+        <span>⚙</span>
+        <span>表示設定（星座・各星のON/OFF）</span>
+      </button>
+    </div>
+  </div>
+
+  <!-- 上部HUD: ラウンド / GMT日時 / スコア -->
+  <header id="hud-top" class="fixed top-3 left-3 right-3 z-20 flex flex-wrap items-center justify-between gap-2 pointer-events-none opacity-0 transition-opacity duration-500">
+    <!-- 左: タイトル & ラウンド -->
+    <div class="glass-panel rounded-2xl px-4 py-2 flex items-center gap-3 pointer-events-auto">
+      <button id="back-to-start-btn" class="text-xs px-2.5 py-1 rounded-lg bg-slate-800/80 hover:bg-slate-700 text-slate-200 border border-slate-600/60 transition flex items-center gap-1" title="スタート画面に戻る">
+        ← タイトル
+      </button>
+      <div class="h-4 w-px bg-slate-600/70"></div>
+      <div class="font-bold tracking-wide text-sky-300 text-sm sm:text-base">SkyGuesser</div>
+      <div id="game-hud-stats" class="flex items-center gap-3">
+        <div class="h-4 w-px bg-slate-600/70"></div>
+        <div class="text-xs sm:text-sm text-slate-200">
+          Round <span id="round-num" class="font-bold text-white">1</span><span class="text-slate-400"> / 5</span>
+        </div>
+        <div class="h-4 w-px bg-slate-600/70"></div>
+        <div class="text-xs sm:text-sm text-slate-200">
+          合計 <span id="total-score" class="font-bold text-amber-300">0</span> pt
+        </div>
+      </div>
+      <div id="explore-hud-badge" class="hidden items-center gap-2">
+        <div class="h-4 w-px bg-slate-600/70"></div>
+        <span class="text-xs font-semibold text-emerald-300">自由観察モード</span>
+      </div>
+    </div>
+
+    <!-- 中央: 日時（GMT/UTC） -->
+    <div class="glass-panel rounded-2xl px-4 py-2 flex items-center gap-2 border border-sky-400/30 pointer-events-auto">
+      <svg class="w-4 h-4 text-sky-300 shrink-0" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+        <circle cx="12" cy="12" r="9"></circle>
+        <path stroke-linecap="round" stroke-linejoin="round" d="M12 7v5l3 2"></path>
+      </svg>
+      <span id="gmt-display" class="text-xs sm:text-sm font-semibold tracking-wide text-white tabular-nums">
+        ----年--月--日 --:-- GMT
+      </span>
+    </div>
+
+    <!-- 右: 視線方向インジケーター -->
+    <div class="glass-panel rounded-2xl px-3.5 py-2 hidden md:flex items-center gap-2 text-xs text-slate-300 pointer-events-auto tabular-nums">
+      <span>方位: <strong id="az-display" class="text-white">0° (N)</strong></span>
+      <span class="text-slate-600">|</span>
+      <span>高度: <strong id="alt-display" class="text-white">30°</strong></span>
+      <span class="text-slate-600">|</span>
+      <span>視野: <strong id="fov-display" class="text-white">75°</strong></span>
+    </div>
+  </header>
+
+  <!-- 左下: トグルボタン & 操作ヒント -->
+  <div id="hud-left" class="fixed bottom-3 left-3 z-20 flex flex-col gap-2 pointer-events-none opacity-0 transition-opacity duration-500">
+    <div class="glass-panel rounded-2xl p-2 flex flex-wrap sm:flex-col gap-1.5 pointer-events-auto">
+      <button id="toggle-constellations" class="toggle-btn active flex items-center gap-2 px-3 py-2 rounded-xl border border-slate-600/60 bg-slate-800/60 text-xs sm:text-sm font-medium text-slate-200 hover:bg-slate-700/70 transition">
+        <svg class="w-4 h-4 shrink-0" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+          <circle cx="5" cy="6" r="1.5"></circle>
+          <circle cx="12" cy="4" r="1.5"></circle>
+          <circle cx="19" cy="9" r="1.5"></circle>
+          <circle cx="15" cy="18" r="1.5"></circle>
+          <path d="M6.5 5.6l4-.9m3 .4l4 3m.6 2.3l-2.6 6.2"></path>
+        </svg>
+        <span>星座線・星座名</span>
+      </button>
+
+      <button id="toggle-polaris" class="toggle-btn flex items-center gap-2 px-3 py-2 rounded-xl border border-slate-600/60 bg-slate-800/60 text-xs sm:text-sm font-medium text-slate-200 hover:bg-slate-700/70 transition">
+        <svg class="w-4 h-4 shrink-0 text-amber-300" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+          <path stroke-linecap="round" stroke-linejoin="round" d="M12 2v4m0 12v4m10-10h-4M6 12H2m14.95-7.95l-2.83 2.83M9.88 14.12l-2.83 2.83m10.9 0l-2.83-2.83M9.88 9.88L7.05 7.05"></path>
+          <circle cx="12" cy="12" r="2.2" fill="currentColor"></circle>
+        </svg>
+        <span>北極星ハイライト</span>
+      </button>
+
+      <button id="toggle-grid" class="toggle-btn active flex items-center gap-2 px-3 py-2 rounded-xl border border-slate-600/60 bg-slate-800/60 text-xs sm:text-sm font-medium text-slate-200 hover:bg-slate-700/70 transition">
+        <svg class="w-4 h-4 shrink-0" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+          <circle cx="12" cy="12" r="9"></circle>
+          <path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"></path>
+        </svg>
+        <span>方位・高度グリッド</span>
+      </button>
+
+      <button id="open-settings-hud-btn" class="flex items-center gap-2 px-3 py-2 rounded-xl border border-slate-600/60 bg-slate-800/60 text-xs sm:text-sm font-medium text-slate-200 hover:bg-slate-700/70 transition">
+        <span>⚙</span>
+        <span>表示設定（星・星座）</span>
+      </button>
+    </div>
+    <div class="hidden sm:block text-[11px] text-slate-400 px-2 drop-shadow">
+      ドラッグで回転 / ホイールでズーム
+    </div>
+  </div>
+
+  <!-- 右下: 地図パネル -->
+  <div id="map-panel" class="minimized fixed bottom-3 right-3 z-30 glass-panel rounded-2xl overflow-hidden flex flex-col opacity-0 pointer-events-none transition-opacity duration-500">
+    <!-- パネルヘッダー -->
+    <div class="flex items-center justify-between px-3 py-1.5 bg-slate-900/80 border-b border-slate-700/60 shrink-0">
+      <div class="text-xs font-semibold text-slate-200 flex items-center gap-1.5">
+        <svg class="w-3.5 h-3.5 text-sky-400" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+          <path stroke-linecap="round" stroke-linejoin="round" d="M12 21s-6-5.33-6-10a6 6 0 1 1 12 0c0 4.67-6 10-6 10z"></path>
+          <circle cx="12" cy="11" r="2"></circle>
+        </svg>
+        <span id="map-coords-label">地図をクリックしてピンを配置</span>
+      </div>
+      <button id="toggle-map-size" class="text-[11px] px-2 py-0.5 rounded-lg bg-slate-700/70 hover:bg-slate-600/80 text-sky-200 transition">
+        拡大
+      </button>
+    </div>
+
+    <!-- Leaflet 地図コンテナ -->
+    <div id="map" class="w-full flex-1 relative z-0"></div>
+
+    <!-- 回答ボタンフッター -->
+    <div class="p-2 bg-slate-900/85 border-t border-slate-700/60 shrink-0 flex items-center gap-2">
+      <button id="submit-guess-btn" disabled class="w-full py-2 rounded-xl text-xs sm:text-sm font-bold bg-gradient-to-r from-emerald-500 to-teal-600 hover:from-emerald-400 hover:to-teal-500 disabled:from-slate-700 disabled:to-slate-700 disabled:text-slate-400 disabled:cursor-not-allowed text-white transition shadow-md">
+        回答する
+      </button>
+      <button id="next-round-btn" class="hidden w-full py-2 rounded-xl text-xs sm:text-sm font-bold bg-gradient-to-r from-sky-500 to-indigo-600 hover:from-sky-400 hover:to-indigo-500 text-white transition shadow-md">
+        次の問題へ →
+      </button>
+    </div>
+  </div>
+
+  <!-- 日時ドック（自由観察モード専用：直感的な日時操作） -->
+  <div id="time-dock" class="hidden z-30 glass-panel rounded-2xl p-3 border border-sky-400/35 text-xs">
+    <div class="flex flex-wrap sm:flex-nowrap items-center gap-2">
+      <button id="td-datebtn" class="basis-full sm:basis-0 flex-1 min-w-0 text-left rounded-xl px-3 py-1.5 bg-slate-900/70 border border-slate-600/70 hover:border-sky-400/70 transition" title="クリックで日時を直接入力">
+        <div id="td-main" class="text-[15px] sm:text-base font-bold text-white tabular-nums">----</div>
+        <div id="td-sub" class="text-[11px] text-slate-400 tabular-nums truncate">----</div>
+      </button>
+      <div class="flex rounded-lg overflow-hidden border border-slate-600/70 shrink-0 mr-auto sm:mr-0" id="td-frame">
+        <button data-frame="local" class="td-frame-btn px-2.5 py-1.5" title="経度から計算した現地の平均太陽時で操作">現地</button>
+        <button data-frame="gmt" class="td-frame-btn px-2.5 py-1.5" title="GMT(UTC)で操作">GMT</button>
+      </div>
+      <button id="td-cmd-btn" class="td-btn shrink-0 font-mono font-bold" title="コマンド入力（Tキー）">/</button>
+      <button id="td-now" class="td-btn px-2 text-[12px] shrink-0" title="現在の日時にする">今</button>
+      <button id="td-collapse" class="td-btn shrink-0" title="詳細の表示/非表示">▾</button>
+    </div>
+
+    <div id="td-edit" class="hidden items-center gap-2 mt-2">
+      <input id="td-input" type="datetime-local" class="flex-1 px-2 py-1 rounded-lg bg-slate-900/80 border border-slate-600 text-white tabular-nums" />
+      <button id="td-edit-ok" class="td-chip">決定</button>
+    </div>
+
+    <div id="td-detail" class="mt-2.5 space-y-2.5">
+      <div>
+        <div class="flex items-center justify-between mb-1 text-[11px] text-slate-400">
+          <span>時刻 <span class="text-slate-500">（ドラッグ / ホイール）</span></span>
+          <span class="flex items-center gap-1.5"><span class="inline-block w-2.5 h-2.5 rounded-sm" style="background:#60a5fa"></span>昼<span class="inline-block w-2.5 h-2.5 rounded-sm" style="background:#f97316"></span>薄明<span class="inline-block w-2.5 h-2.5 rounded-sm" style="background:#0b1220;border:1px solid #475569"></span>夜</span>
+        </div>
+        <canvas id="td-day-strip" height="38"></canvas>
+      </div>
+      <div>
+        <div class="flex items-center justify-between mb-1 text-[11px] text-slate-400">
+          <span>日付 <span class="text-slate-500">（ドラッグ / ホイール）</span></span>
+          <span class="flex items-center gap-1">
+            <button id="td-year-prev" class="td-chip !px-1.5 !py-0">‹</button>
+            <span id="td-year" class="text-slate-200 font-semibold tabular-nums w-10 text-center">2026</span>
+            <button id="td-year-next" class="td-chip !px-1.5 !py-0">›</button>
+          </span>
+        </div>
+        <canvas id="td-date-strip" height="38"></canvas>
+      </div>
+
+      <div class="flex items-center gap-1.5">
+        <span class="text-[11px] text-slate-400 shrink-0">星空</span>
+        <div id="td-markers" class="flex-1 flex flex-wrap justify-end gap-1">
+          <button class="td-chip" data-marker="spring" title="春の星座が見やすい日（4/20 21:00）">🌸 春</button>
+          <button class="td-chip" data-marker="summer" title="夏の星座が見やすい日（8/5 21:00）">🌻 夏</button>
+          <button class="td-chip" data-marker="fall" title="秋の星座が見やすい日（10/25 21:00）">🍁 秋</button>
+          <button class="td-chip" data-marker="winter" title="冬の星座が見やすい日（1/25 21:00）">❄️ 冬</button>
+          <span class="w-px bg-slate-600/70 mx-0.5"></span>
+          <button class="td-chip" data-marker="night" title="0時にする">🌙 0時</button>
+          <button class="td-chip" data-marker="day" title="12時にする">☀️ 12時</button>
+        </div>
+      </div>
+
+      <div class="flex items-center gap-1.5">
+        <button id="td-step-prev" class="td-btn shrink-0" title="戻る（長押しで連続）">◀</button>
+        <div id="td-units" class="flex-1 flex flex-wrap justify-center gap-1">
+          <button class="td-chip" data-unit="10m">10分</button>
+          <button class="td-chip" data-unit="1h">1時間</button>
+          <button class="td-chip" data-unit="1d">1日</button>
+          <button class="td-chip" data-unit="1M">1か月</button>
+          <button class="td-chip" data-unit="1y">1年</button>
+        </div>
+        <button id="td-step-next" class="td-btn shrink-0" title="進む（長押しで連続）">▶</button>
+      </div>
+    </div>
+
+    <div class="flex items-center gap-1.5 mt-2.5">
+      <button id="td-rev" class="td-btn shrink-0" title="逆再生">⏪</button>
+      <button id="td-pause" class="td-btn shrink-0" title="停止（Space）">⏸</button>
+      <button id="td-fwd" class="td-btn shrink-0" title="再生">⏩</button>
+      <div id="td-speeds" class="flex-1 flex flex-wrap justify-end gap-1">
+        <button class="td-chip" data-speed="1">等速</button>
+        <button class="td-chip" data-speed="60">1分/秒</button>
+        <button class="td-chip" data-speed="600">10分/秒</button>
+        <button class="td-chip" data-speed="3600">1時間/秒</button>
+        <button class="td-chip" data-speed="86400">1日/秒</button>
+      </div>
+    </div>
+    <div id="td-hint" class="hidden lg:block mt-2 text-[10.5px] text-slate-500 text-center">← → 10分（Shiftで1時間）　↑ ↓ 1日（Shiftで1か月）　Space 再生/停止　[ ] 速度　T コマンド</div>
+  </div>
+
+  <!-- コマンド入力（自由観察モード・Tキー / ボタンで開く） -->
+  <div id="cmd-palette" class="hidden fixed inset-0 z-50" style="background:rgba(2,6,23,.45)">
+    <div id="cmd-box" class="glass-panel rounded-2xl p-3 border border-sky-400/45 mx-auto mt-[140px] w-[min(94vw,520px)] text-xs">
+      <div class="flex items-center gap-2">
+        <span class="font-mono text-sky-300 font-bold text-base">&gt;</span>
+        <input id="cmd-input" type="text" autocomplete="off" spellcheck="false" placeholder="/set night" class="flex-1 px-2.5 py-1.5 rounded-lg bg-slate-900/80 border border-slate-600 text-white font-mono text-sm outline-none focus:border-sky-400" />
+        <button id="cmd-close" class="td-chip">Esc</button>
+      </div>
+      <div id="cmd-msg" class="mt-2 min-h-[16px] text-[12px] text-slate-400">コマンドは <span class="font-mono text-sky-300">/</span> で始めます。<span class="font-mono text-sky-300">/help</span> で一覧。</div>
+      <div id="cmd-sugg" class="mt-2 flex flex-wrap gap-1.5"></div>
+    </div>
+  </div>
+  <div id="cmd-toast" class="hidden fixed left-1/2 -translate-x-1/2 top-[84px] z-50 glass-panel rounded-xl px-4 py-2 text-xs sm:text-sm font-medium text-emerald-200 border border-emerald-400/40 pointer-events-none"></div>
+
+  <!-- 右下: 自由観察モード（プラネタリウム）操作パネル -->
+  <div id="explore-panel" class="hidden fixed bottom-3 right-3 z-30 glass-panel rounded-2xl p-4 w-[min(92vw,320px)] border border-emerald-400/35 text-xs">
+    <div class="flex items-center justify-between mb-3">
+      <div class="font-bold text-emerald-300 text-sm flex items-center gap-1.5">
+        <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+          <circle cx="12" cy="12" r="9"></circle>
+          <path stroke-linecap="round" stroke-linejoin="round" d="M12 7v5l3 2"></path>
+        </svg>
+        観察地点
+      </div>
+    </div>
+
+    <div class="space-y-3">
+      <!-- 緯度 -->
+      <div>
+        <div class="flex justify-between items-center mb-1">
+          <label for="explore-lat" class="text-slate-300 font-medium">緯度</label>
+          <span id="explore-lat-val" class="text-sky-300 font-semibold tabular-nums">35.7° N</span>
+        </div>
+        <div class="flex items-center gap-2">
+          <input id="explore-lat" type="range" min="-90" max="90" step="0.1" value="35.68" class="flex-1 accent-emerald-400" />
+          <input id="explore-lat-num" type="number" min="-90" max="90" step="0.1" value="35.68" class="w-16 px-1.5 py-0.5 rounded bg-slate-900/80 border border-slate-600 text-white text-right tabular-nums" />
+        </div>
+      </div>
+
+      <!-- 経度 -->
+      <div>
+        <div class="flex justify-between items-center mb-1">
+          <label for="explore-lon" class="text-slate-300 font-medium">経度</label>
+          <span id="explore-lon-val" class="text-sky-300 font-semibold tabular-nums">139.8° E</span>
+        </div>
+        <div class="flex items-center gap-2">
+          <input id="explore-lon" type="range" min="-180" max="180" step="0.1" value="139.77" class="flex-1 accent-emerald-400" />
+          <input id="explore-lon-num" type="number" min="-180" max="180" step="0.1" value="139.77" class="w-16 px-1.5 py-0.5 rounded bg-slate-900/80 border border-slate-600 text-white text-right tabular-nums" />
+        </div>
+      </div>
+
+      <!-- プリセット都市 -->
+      <div class="flex gap-1.5 pt-1">
+        <button id="explore-preset-tokyo" class="flex-1 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-600/70 text-slate-200 transition">東京</button>
+        <button id="explore-preset-london" class="flex-1 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-600/70 text-slate-200 transition">ロンドン</button>
+        <button id="explore-preset-sydney" class="flex-1 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-600/70 text-slate-200 transition">シドニー</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 結果モーダル / バナー（回答後に表示） -->
+  <div id="result-card" class="hidden fixed top-16 left-1/2 -translate-x-1/2 z-40 glass-panel rounded-2xl p-4 sm:p-5 w-[92vw] max-w-md border border-sky-400/40">
+    <div class="flex items-start justify-between gap-3 mb-2">
+      <div>
+        <div class="text-xs uppercase tracking-wider text-sky-300 font-semibold">Result</div>
+        <div class="text-2xl sm:text-3xl font-bold text-white tabular-nums">
+          <span id="result-score">0</span> <span class="text-sm font-normal text-slate-300">/ 5000 pt</span>
+        </div>
+      </div>
+      <div class="text-right">
+        <div class="text-xs text-slate-400">誤差距離</div>
+        <div class="text-lg sm:text-xl font-bold text-amber-300 tabular-nums" id="result-distance">0 km</div>
+      </div>
+    </div>
+
+    <!-- スコアバー -->
+    <div class="w-full h-2 bg-slate-800 rounded-full overflow-hidden mb-3">
+      <div id="result-score-bar" class="h-full bg-gradient-to-r from-sky-400 via-emerald-400 to-amber-300 transition-all duration-700" style="width: 0%"></div>
+    </div>
+
+    <div class="grid grid-cols-2 gap-2 text-xs mb-3">
+      <div class="rounded-xl bg-slate-900/70 p-2 border border-slate-700/60">
+        <div class="text-slate-400 mb-0.5">あなたの推測</div>
+        <div id="result-guess-coords" class="font-semibold text-sky-300 tabular-nums">--</div>
+      </div>
+      <div class="rounded-xl bg-slate-900/70 p-2 border border-slate-700/60">
+        <div class="text-slate-400 mb-0.5">正解の位置</div>
+        <div id="result-actual-coords" class="font-semibold text-rose-300 tabular-nums">--</div>
+      </div>
+    </div>
+
+    <div id="result-explanation" class="text-xs sm:text-[13px] text-slate-200 bg-slate-900/60 rounded-xl p-2.5 border border-slate-700/50 leading-relaxed mb-3">
+      解説がここに表示されます。
+    </div>
+
+    <div class="flex justify-end gap-2">
+      <button id="close-result-btn" class="px-3 py-1.5 rounded-xl text-xs bg-slate-700/80 hover:bg-slate-600 text-slate-200 transition">
+        閉じる
+      </button>
+      <button id="modal-next-btn" class="px-4 py-1.5 rounded-xl text-xs font-bold bg-gradient-to-r from-sky-500 to-indigo-600 hover:from-sky-400 hover:to-indigo-500 text-white transition">
+        次の問題へ →
+      </button>
+    </div>
+  </div>
+
+  <!-- 最終結果モーダル（5ラウンド終了後） -->
+  <div id="final-result-overlay" class="hidden fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-sm">
+    <div class="glass-panel rounded-3xl p-7 max-w-md w-full text-center border border-amber-400/40">
+      <div class="text-xs uppercase tracking-widest text-amber-300 font-semibold mb-1">Game Complete</div>
+      <h2 class="text-2xl sm:text-3xl font-bold text-white mb-2">全5ラウンド終了！</h2>
+      <div class="my-4 p-4 rounded-2xl bg-slate-900/70 border border-slate-700/60">
+        <div class="text-xs text-slate-400 mb-1">最終スコア</div>
+        <div class="text-4xl font-bold text-amber-300 tabular-nums">
+          <span id="final-total-score">0</span> <span class="text-base font-normal text-slate-300">/ 25,000 pt</span>
+        </div>
+      </div>
+      <div id="final-history" class="text-left text-xs space-y-1.5 mb-5 max-h-40 overflow-y-auto px-1"></div>
+      <div class="flex flex-col gap-2">
+        <button id="play-again-btn" class="w-full py-3 rounded-2xl font-bold text-sm bg-gradient-to-r from-sky-500 to-indigo-600 hover:from-sky-400 hover:to-indigo-500 text-white transition">
+          もう一度遊ぶ（5ラウンド）
+        </button>
+        <button id="final-back-btn" class="w-full py-2.5 rounded-2xl font-semibold text-xs bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-200 transition">
+          タイトル画面へ戻る
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 表示設定モーダル（星座 & 各星のON/OFF） -->
+  <div id="settings-modal" class="hidden fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-sm">
+    <div class="glass-panel rounded-3xl p-6 max-w-md w-full max-h-[82vh] flex flex-col border border-sky-400/35">
+      <div class="flex items-center justify-between mb-4 shrink-0">
+        <h2 class="text-lg font-bold text-white flex items-center gap-2">
+          <span>⚙</span>
+          <span>表示設定（星座・各星）</span>
+        </h2>
+        <button id="close-settings-btn" class="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs text-slate-200 border border-slate-600/60 transition">
+          閉じる
+        </button>
+      </div>
+
+      <!-- 全体設定 -->
+      <div class="space-y-2 mb-3 shrink-0 text-xs">
+        <label class="flex items-center justify-between px-3 py-2 rounded-xl bg-slate-900/70 border border-slate-700/60 cursor-pointer hover:bg-slate-800/70">
+          <span class="font-medium text-slate-200">星座線・星座名（全体）</span>
+          <input id="setting-constellations" type="checkbox" checked class="w-4 h-4 accent-sky-400" />
+        </label>
+        <label class="flex items-center justify-between px-3 py-2 rounded-xl bg-slate-900/70 border border-slate-700/60 cursor-pointer hover:bg-slate-800/70">
+          <span class="font-medium text-slate-200">北極星ハイライト</span>
+          <input id="setting-polaris" type="checkbox" class="w-4 h-4 accent-amber-400" />
+        </label>
+      </div>
+
+      <!-- 個別の星 / 星座タブ切替 -->
+      <div class="flex gap-1.5 mb-2.5 shrink-0">
+        <button id="settings-tab-stars" class="flex-1 py-1.5 rounded-xl text-xs font-semibold bg-sky-500/25 border border-sky-400/60 text-sky-200 transition">
+          各星の設定
+        </button>
+        <button id="settings-tab-consts" class="flex-1 py-1.5 rounded-xl text-xs font-semibold bg-slate-800/70 border border-slate-600/60 text-slate-300 hover:bg-slate-700/70 transition">
+          各星座の設定
+        </button>
+      </div>
+
+      <!-- 各星タブ内容 -->
+      <div id="settings-pane-stars" class="flex flex-col flex-1 min-h-0">
+        <div class="flex items-center justify-between mb-2 shrink-0">
+          <span class="text-xs font-semibold text-sky-300">各星の表示 / 非表示（名前付きの主要恒星）</span>
+          <div class="flex gap-1.5">
+            <button id="stars-all-on-btn" class="text-[11px] px-2 py-0.5 rounded bg-slate-700 hover:bg-slate-600 text-slate-200">すべてON</button>
+            <button id="stars-all-off-btn" class="text-[11px] px-2 py-0.5 rounded bg-slate-700 hover:bg-slate-600 text-slate-200">すべてOFF</button>
+          </div>
+        </div>
+        <div id="star-settings-list" class="overflow-y-auto grid grid-cols-2 gap-1.5 pr-1 flex-1 text-xs"></div>
+      </div>
+
+      <!-- 各星座タブ内容 -->
+      <div id="settings-pane-consts" class="hidden flex-col flex-1 min-h-0">
+        <div class="flex items-center justify-between mb-2 shrink-0">
+          <span class="text-xs font-semibold text-sky-300">各星座の表示 / 非表示（線・星座名）</span>
+          <div class="flex gap-1.5">
+            <button id="consts-all-on-btn" class="text-[11px] px-2 py-0.5 rounded bg-slate-700 hover:bg-slate-600 text-slate-200">すべてON</button>
+            <button id="consts-all-off-btn" class="text-[11px] px-2 py-0.5 rounded bg-slate-700 hover:bg-slate-600 text-slate-200">すべてOFF</button>
+          </div>
+        </div>
+        <div id="const-settings-list" class="overflow-y-auto grid grid-cols-2 gap-1.5 pr-1 flex-1 text-xs"></div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    // =========================================================
+    // 1. 主要恒星・星座データ (J2000.0 赤経RA[時], 赤緯Dec[度])
+    // =========================================================
+    // 夏の大三角と白鳥座の星は混同を防ぐため別々に定義
+    const SUMMER_TRIANGLE_STARS = [
+      { id: 'st_vega', name: 'ベガ', ra: 18.6157, dec: 38.7840, mag: 0.03, color: '#dceaff' },
+      { id: 'st_altair', name: 'アルタイル', ra: 19.8464, dec: 8.8680, mag: 0.76, color: '#eef4ff' },
+      { id: 'st_deneb', name: 'デネブ', ra: 20.6905, dec: 45.2800, mag: 1.25, color: '#eef4ff' }
+    ];
+
+    const CYGNUS_STARS = [
+      { id: 'cyg_kappa', name: '', ra: 19.2851, dec: 53.3680, mag: 3.80, color: '#ffd9a8' },
+      { id: 'cyg_iota', name: '', ra: 19.4951, dec: 51.7300, mag: 3.76, color: '#eef4ff' },
+      { id: 'cyg_albireo', name: 'アルビレオ', ra: 19.5120, dec: 27.9600, mag: 3.05, color: '#ffd9a8' },
+      { id: 'cyg_delta', name: '', ra: 19.7496, dec: 45.1310, mag: 2.86, color: '#e2ecff' },
+      { id: 'cyg_eta', name: '', ra: 19.9385, dec: 35.0830, mag: 3.89, color: '#ffd9a8' },
+      { id: 'cyg_sadr', name: 'サドル', ra: 20.3705, dec: 40.2570, mag: 2.23, color: '#fff3d6' },
+      { id: 'cyg_deneb', name: 'デネブ', ra: 20.6905, dec: 45.2800, mag: 1.25, color: '#eef4ff' },
+      { id: 'cyg_gienah', name: '', ra: 20.7702, dec: 33.9700, mag: 2.48, color: '#ffecd2' },
+      { id: 'cyg_zeta', name: '', ra: 21.2156, dec: 30.2270, mag: 3.21, color: '#ffd9a8' }
+    ];
+
+    const STARS = [
+      ...SUMMER_TRIANGLE_STARS,
+      ...CYGNUS_STARS,
+
+      { id: 'alpheratz', name: 'アルフェラッツ', ra: 0.1398, dec: 29.0900, mag: 2.07, color: '#dceaff' },
+      { id: 'caph', name: 'カフ', ra: 0.1530, dec: 59.1500, mag: 2.28, color: '#fff3d6' },
+      { id: 'algenib', name: '', ra: 0.2206, dec: 15.1840, mag: 2.83, color: '#cfe2ff' },
+      { id: 'iota_cet', name: '', ra: 0.3238, dec: -8.8240, mag: 3.56, color: '#ffd9a8' },
+      { id: 'zeta_tuc', name: '', ra: 0.3345, dec: -64.8750, mag: 4.23, color: '#fff3d6' },
+      { id: 'beta_hyi', name: '', ra: 0.4292, dec: -77.2540, mag: 2.82, color: '#fff3d6' },
+      { id: 'ankaa', name: 'アンカア', ra: 0.4381, dec: -42.3060, mag: 2.40, color: '#ffd9a8' },
+      { id: 'delta_and', name: '', ra: 0.6555, dec: 30.8610, mag: 3.27, color: '#ffd9a8' },
+      { id: 'schedar', name: 'シェダル', ra: 0.6751, dec: 56.5370, mag: 2.24, color: '#ffd9a8' },
+      { id: 'deneb_kaitos', name: 'デネブ・カイトス', ra: 0.7265, dec: -17.9870, mag: 2.04, color: '#ffd9a8' },
+      { id: 'delta_psc', name: '', ra: 0.8114, dec: 7.5850, mag: 4.44, color: '#ffbe86' },
+      { id: 'nu_and', name: '', ra: 0.8303, dec: 41.0790, mag: 4.53, color: '#cfe2ff' },
+      { id: 'gamma_cas', name: 'ガンマ', ra: 0.9451, dec: 60.7170, mag: 2.15, color: '#cfe2ff' },
+      { id: 'mu_and', name: '', ra: 0.9459, dec: 38.4990, mag: 3.86, color: '#eef4ff' },
+      { id: 'alpha_scl', name: '', ra: 0.9768, dec: -29.3570, mag: 4.30, color: '#cfe2ff' },
+      { id: 'epsilon_psc', name: '', ra: 1.0491, dec: 7.8900, mag: 4.27, color: '#ffd9a8' },
+      { id: 'beta_phe', name: '', ra: 1.1014, dec: -46.7180, mag: 3.32, color: '#ffd9a8' },
+      { id: 'eta_cet', name: '', ra: 1.1432, dec: -10.1820, mag: 3.46, color: '#ffd9a8' },
+      { id: 'mirach', name: 'ミラク', ra: 1.1622, dec: 35.6210, mag: 2.07, color: '#ffbe86' },
+      { id: 'theta_cet', name: '', ra: 1.4004, dec: -8.1830, mag: 3.60, color: '#ffd9a8' },
+      { id: 'ruchbah', name: 'ルクバ', ra: 1.4303, dec: 60.2350, mag: 2.66, color: '#eef4ff' },
+      { id: 'gamma_phe', name: '', ra: 1.4727, dec: -43.3180, mag: 3.41, color: '#ffbe86' },
+      { id: 'mu_psc', name: '', ra: 1.5031, dec: 6.1440, mag: 4.84, color: '#ffd9a8' },
+      { id: 'alpherg', name: '', ra: 1.5247, dec: 15.3460, mag: 3.62, color: '#ffd9a8' },
+      { id: 'achernar', name: 'アケルナル', ra: 1.6285, dec: -57.2370, mag: 0.45, color: '#c7ddff' },
+      { id: 'nu_psc', name: '', ra: 1.6905, dec: 5.4880, mag: 4.45, color: '#ffd9a8' },
+      { id: 'tau_cet', name: '', ra: 1.7345, dec: -15.9380, mag: 3.49, color: '#fff3d6' },
+      { id: 'omicron_psc', name: '', ra: 1.7566, dec: 9.1580, mag: 4.26, color: '#ffd9a8' },
+      { id: 'zeta_cet', name: '', ra: 1.8577, dec: -10.3350, mag: 3.74, color: '#ffd9a8' },
+      { id: 'mothallah', name: '', ra: 1.8847, dec: 29.5790, mag: 3.42, color: '#fff3d6' },
+      { id: 'mesarthim', name: '', ra: 1.8922, dec: 19.2940, mag: 3.88, color: '#dceaff' },
+      { id: 'xi_psc', name: '', ra: 1.8926, dec: 3.1880, mag: 4.61, color: '#fff3d6' },
+      { id: 'segin', name: 'セギン', ra: 1.9066, dec: 63.6700, mag: 3.35, color: '#cfe2ff' },
+      { id: 'sheratan', name: '', ra: 1.9107, dec: 20.8080, mag: 2.64, color: '#eef4ff' },
+      { id: 'chi_eri', name: '', ra: 1.9326, dec: -51.6090, mag: 3.69, color: '#ffd9a8' },
+      { id: 'alpha_hyi', name: '', ra: 1.9795, dec: -61.5700, mag: 2.86, color: '#eef4ff' },
+      { id: 'alrescha', name: '', ra: 2.0341, dec: 2.7640, mag: 3.82, color: '#eef4ff' },
+      { id: 'almach', name: 'アルマク', ra: 2.0650, dec: 42.3300, mag: 2.10, color: '#ffb87a' },
+      { id: 'hamal', name: 'ハマル', ra: 2.1195, dec: 23.4620, mag: 2.01, color: '#ffd9a8' },
+      { id: 'beta_tri', name: '', ra: 2.1591, dec: 34.9870, mag: 3.00, color: '#eef4ff' },
+      { id: 'phi_eri', name: '', ra: 2.2751, dec: -51.5120, mag: 3.56, color: '#cfe2ff' },
+      { id: 'gamma_tri', name: '', ra: 2.2886, dec: 33.8470, mag: 4.03, color: '#eef4ff' },
+      { id: 'mira', name: '', ra: 2.3225, dec: -2.9780, mag: 3.04, color: '#ff9e75' },
+      { id: 'delta_hyi', name: '', ra: 2.3625, dec: -68.6590, mag: 4.08, color: '#ffd9a8' },
+      { id: 'xi2_cet', name: '', ra: 2.4693, dec: 8.4600, mag: 4.30, color: '#eef4ff' },
+      { id: 'polaris', name: '北極星', ra: 2.5303, dec: 89.2640, mag: 1.97, color: '#fff3d6' },
+      { id: 'delta_cet', name: '', ra: 2.6581, dec: 0.3290, mag: 4.08, color: '#cfe2ff' },
+      { id: 'iota_hor', name: '', ra: 2.7093, dec: -50.8000, mag: 5.40, color: '#fff3d6' },
+      { id: 'gamma_cet', name: '', ra: 2.7217, dec: 3.2360, mag: 3.47, color: '#eef4ff' },
+      { id: 'mu_cet', name: '', ra: 2.7491, dec: 10.1140, mag: 4.27, color: '#eef4ff' },
+      { id: 'beta_for', name: '', ra: 2.8182, dec: -32.4060, mag: 4.45, color: '#ffd9a8' },
+      { id: 'c41_ari', name: '', ra: 2.8331, dec: 27.2610, mag: 3.61, color: '#cfe2ff' },
+      { id: 'eta_per', name: '', ra: 2.8449, dec: 55.8950, mag: 3.77, color: '#ffd9a8' },
+      { id: 'acamar', name: '', ra: 2.9710, dec: -40.3050, mag: 2.88, color: '#eef4ff' },
+      { id: 'beta_hor', name: '', ra: 2.9799, dec: -64.0710, mag: 4.98, color: '#eef4ff' },
+      { id: 'lambda_cet', name: '', ra: 2.9953, dec: 8.9070, mag: 4.71, color: '#cfe2ff' },
+      { id: 'menkar', name: 'メンカル', ra: 3.0380, dec: 4.0900, mag: 2.54, color: '#ffbe86' },
+      { id: 'gamma_per', name: '', ra: 3.0799, dec: 53.5060, mag: 2.91, color: '#fff3d6' },
+      { id: 'rho_per', name: '', ra: 3.0863, dec: 38.8400, mag: 3.32, color: '#ffbe86' },
+      { id: 'algol', name: 'アルゴル', ra: 3.1361, dec: 40.9560, mag: 2.09, color: '#cfe2ff' },
+      { id: 'alpha_for', name: '', ra: 3.2013, dec: -28.9880, mag: 3.80, color: '#fff3d6' },
+      { id: 'tau4_eri', name: '', ra: 3.3253, dec: -21.7580, mag: 3.70, color: '#ffbe86' },
+      { id: 'mirfak', name: 'ミルファク', ra: 3.4054, dec: 49.8610, mag: 1.79, color: '#fff3d6' },
+      { id: 'omicron_tau', name: '', ra: 3.4135, dec: 9.0290, mag: 3.61, color: '#fff3d6' },
+      { id: 'cs_cam', name: '', ra: 3.4845, dec: 59.9400, mag: 4.21, color: '#cfe2ff' },
+      { id: 'delta_per', name: '', ra: 3.7154, dec: 47.7880, mag: 3.01, color: '#cfe2ff' },
+      { id: 'rana', name: '', ra: 3.7208, dec: -9.7630, mag: 3.52, color: '#ffd9a8' },
+      { id: 'beta_ret', name: '', ra: 3.7367, dec: -64.8070, mag: 3.84, color: '#ffd9a8' },
+      { id: 'gamma_hyi', name: '', ra: 3.7873, dec: -74.2390, mag: 3.26, color: '#ff9e75' },
+      { id: 'zeta_per', name: '', ra: 3.9022, dec: 31.8840, mag: 2.84, color: '#cfe2ff' },
+      { id: 'eps_per', name: '', ra: 3.9643, dec: 40.0100, mag: 2.90, color: '#c7ddff' },
+      { id: 'zaurak', name: '', ra: 3.9671, dec: -13.5080, mag: 2.97, color: '#ffbe86' },
+      { id: 'lambda_tau', name: '', ra: 4.0113, dec: 12.4900, mag: 3.41, color: '#cfe2ff' },
+      { id: 'alpha_hor', name: '', ra: 4.2334, dec: -42.2940, mag: 3.85, color: '#ffd9a8' },
+      { id: 'alpha_ret', name: '', ra: 4.2404, dec: -62.4740, mag: 3.33, color: '#fff3d6' },
+      { id: 'gamma_dor', name: '', ra: 4.2671, dec: -51.4870, mag: 4.26, color: '#fff3d6' },
+      { id: 'eps_ret', name: '', ra: 4.2747, dec: -59.3020, mag: 4.44, color: '#ffd9a8' },
+      { id: 'hyades_g', name: '', ra: 4.3299, dec: 15.6280, mag: 3.65, color: '#ffd9a8' },
+      { id: 'delta_tau', name: '', ra: 4.3823, dec: 17.5430, mag: 3.77, color: '#eef4ff' },
+      { id: 'ain', name: '', ra: 4.4769, dec: 19.1800, mag: 3.53, color: '#ffd9a8' },
+      { id: 'hyades_t', name: '', ra: 4.4777, dec: 15.8710, mag: 3.40, color: '#ffd9a8' },
+      { id: 'delta_cae', name: '', ra: 4.5139, dec: -44.9540, mag: 5.07, color: '#cfe2ff' },
+      { id: 'alpha_dor', name: '', ra: 4.5666, dec: -55.0450, mag: 3.30, color: '#eef4ff' },
+      { id: 'aldebaran', name: 'アルデバラン', ra: 4.5987, dec: 16.5090, mag: 0.87, color: '#ffb87a' },
+      { id: 'alpha_cae', name: '', ra: 4.6761, dec: -41.8640, mag: 4.44, color: '#eef4ff' },
+      { id: 'beta_cae', name: '', ra: 4.7009, dec: -37.1440, mag: 5.04, color: '#eef4ff' },
+      { id: 'pi3_ori', name: '', ra: 4.8307, dec: 6.9610, mag: 3.19, color: '#eef4ff' },
+      { id: 'alpha_cam', name: '', ra: 4.9009, dec: 66.3430, mag: 4.26, color: '#cfe2ff' },
+      { id: 'hassaleh', name: '', ra: 4.9499, dec: 33.1660, mag: 2.69, color: '#ffd9a8' },
+      { id: 'eps_aur', name: '', ra: 5.0328, dec: 43.8230, mag: 3.03, color: '#fff3d6' },
+      { id: 'zeta_aur', name: '', ra: 5.0413, dec: 41.0760, mag: 3.69, color: '#ffbe86' },
+      { id: 'beta_men', name: '', ra: 5.0453, dec: -71.3140, mag: 5.30, color: '#ffd9a8' },
+      { id: 'beta_cam', name: '', ra: 5.0570, dec: 60.4420, mag: 4.03, color: '#fff3d6' },
+      { id: 'gamma1_cae', name: '', ra: 5.0735, dec: -35.4830, mag: 4.55, color: '#ffbe86' },
+      { id: 'eps_lep', name: '', ra: 5.0910, dec: -22.3710, mag: 3.19, color: '#ffd9a8' },
+      { id: 'eta_aur', name: '', ra: 5.1086, dec: 41.2340, mag: 3.18, color: '#cfe2ff' },
+      { id: 'cursa', name: '', ra: 5.1308, dec: -5.0860, mag: 2.78, color: '#eef4ff' },
+      { id: 'mu_lep', name: '', ra: 5.2155, dec: -16.2060, mag: 3.29, color: '#cfe2ff' },
+      { id: 'rigel', name: 'リゲル', ra: 5.2423, dec: -8.2020, mag: 0.18, color: '#c7ddff' },
+      { id: 'capella', name: 'カペラ', ra: 5.2781, dec: 45.9980, mag: 0.08, color: '#fff0c2' },
+      { id: 'bellatrix', name: 'ベラトリックス', ra: 5.4189, dec: 6.3500, mag: 1.64, color: '#cfe2ff' },
+      { id: 'elnath', name: 'エルナト', ra: 5.4382, dec: 28.6080, mag: 1.65, color: '#cfe2ff' },
+      { id: 'nihal', name: '', ra: 5.4707, dec: -20.7590, mag: 2.81, color: '#ffd9a8' },
+      { id: 'eps_col', name: '', ra: 5.5202, dec: -35.4710, mag: 3.86, color: '#ffd9a8' },
+      { id: 'gamma_men', name: '', ra: 5.5314, dec: -76.3410, mag: 5.18, color: '#ffd9a8' },
+      { id: 'mintaka', name: 'ミンタカ', ra: 5.5335, dec: -0.2990, mag: 2.25, color: '#cfe2ff' },
+      { id: 'arneb', name: '', ra: 5.5455, dec: -17.8220, mag: 2.58, color: '#fff3d6' },
+      { id: 'beta_dor', name: '', ra: 5.5604, dec: -62.4900, mag: 3.76, color: '#fff0c2' },
+      { id: 'meissa', name: '', ra: 5.5856, dec: 9.9340, mag: 3.39, color: '#cfe2ff' },
+      { id: 'alnilam', name: 'アルニラム', ra: 5.6035, dec: -1.2020, mag: 1.69, color: '#cfe2ff' },
+      { id: 'tianguan', name: '', ra: 5.6274, dec: 21.1420, mag: 2.97, color: '#cfe2ff' },
+      { id: 'phact', name: '', ra: 5.6608, dec: -34.0740, mag: 2.65, color: '#cfe2ff' },
+      { id: 'alnitak', name: 'アルニタク', ra: 5.6793, dec: -1.9430, mag: 1.74, color: '#cfe2ff' },
+      { id: 'gamma_lep', name: '', ra: 5.7411, dec: -22.4480, mag: 3.59, color: '#fff3d6' },
+      { id: 'delta_dor', name: '', ra: 5.7462, dec: -65.7360, mag: 4.34, color: '#ffd9a8' },
+      { id: 'zeta_lep', name: '', ra: 5.7826, dec: -14.8220, mag: 3.55, color: '#eef4ff' },
+      { id: 'beta_pic', name: '', ra: 5.7881, dec: -51.0660, mag: 3.85, color: '#eef4ff' },
+      { id: 'saiph', name: 'サイフ', ra: 5.7959, dec: -9.6700, mag: 2.07, color: '#cfe2ff' },
+      { id: 'gamma_pic', name: '', ra: 5.8305, dec: -56.1670, mag: 4.50, color: '#ffd9a8' },
+      { id: 'wazn', name: '', ra: 5.8493, dec: -35.7680, mag: 3.12, color: '#ffd9a8' },
+      { id: 'delta_lep', name: '', ra: 5.8553, dec: -20.8790, mag: 3.76, color: '#fff3d6' },
+      { id: 'betelgeuse', name: 'ベテルギウス', ra: 5.9195, dec: 7.4070, mag: 0.45, color: '#ffbe86' },
+      { id: 'eta_lep', name: '', ra: 5.9401, dec: -14.1680, mag: 3.71, color: '#fff3d6' },
+      { id: 'menkalinan', name: 'メンカリナン', ra: 5.9921, dec: 44.9470, mag: 1.90, color: '#eef4ff' },
+      { id: 'mahasim', name: '', ra: 5.9953, dec: 37.2130, mag: 2.65, color: '#eef4ff' },
+      { id: 'alpha_men', name: '', ra: 6.1707, dec: -74.7530, mag: 5.08, color: '#fff3d6' },
+      { id: 'gamma_mon', name: '', ra: 6.2476, dec: -6.2750, mag: 3.99, color: '#ffbe86' },
+      { id: 'propus', name: '', ra: 6.2479, dec: 22.5070, mag: 3.31, color: '#ff9e75' },
+      { id: 'furud', name: '', ra: 6.3385, dec: -30.0630, mag: 3.02, color: '#cfe2ff' },
+      { id: 'delta_col', name: '', ra: 6.3685, dec: -33.4360, mag: 3.85, color: '#fff3d6' },
+      { id: 'mirzam', name: 'ミルザム', ra: 6.3783, dec: -17.9560, mag: 1.98, color: '#cfe2ff' },
+      { id: 'tejat', name: '', ra: 6.3827, dec: 22.5140, mag: 2.87, color: '#ffbe86' },
+      { id: 'eps_mon', name: '', ra: 6.3961, dec: 4.5930, mag: 4.39, color: '#eef4ff' },
+      { id: 'canopus', name: 'カノープス', ra: 6.3992, dec: -52.6960, mag: -0.62, color: '#fff6e0' },
+      { id: 'beta_mon', name: '', ra: 6.4803, dec: -7.0330, mag: 3.76, color: '#cfe2ff' },
+      { id: 'alhena', name: 'アルヘナ', ra: 6.6285, dec: 16.3990, mag: 1.93, color: '#eef4ff' },
+      { id: 'nu_pup', name: '', ra: 6.6293, dec: -43.1960, mag: 3.17, color: '#cfe2ff' },
+      { id: 'mebsuta', name: '', ra: 6.7322, dec: 25.1310, mag: 3.06, color: '#ffd9a8' },
+      { id: 'sirius', name: 'シリウス', ra: 6.7525, dec: -16.7160, mag: -1.44, color: '#e6f0ff' },
+      { id: 'xi_gem', name: '', ra: 6.7548, dec: 12.8960, mag: 3.35, color: '#fff3d6' },
+      { id: 'alpha_pic', name: '', ra: 6.8032, dec: -61.9410, mag: 3.24, color: '#eef4ff' },
+      { id: 'theta_cma', name: '', ra: 6.9031, dec: -12.0390, mag: 4.08, color: '#ffd9a8' },
+      { id: 'iota_cma', name: '', ra: 6.9356, dec: -17.0540, mag: 4.36, color: '#cfe2ff' },
+      { id: 'c15_lyn', name: '', ra: 6.9546, dec: 58.4230, mag: 4.35, color: '#ffd9a8' },
+      { id: 'adhara', name: 'アダーラ', ra: 6.9771, dec: -28.9720, mag: 1.50, color: '#c7ddff' },
+      { id: 'sigma_cma', name: '', ra: 7.0287, dec: -27.9350, mag: 3.49, color: '#ffbe86' },
+      { id: 'muliphein', name: '', ra: 7.0627, dec: -15.6330, mag: 4.11, color: '#cfe2ff' },
+      { id: 'wezen', name: 'ウェズン', ra: 7.1399, dec: -26.3930, mag: 1.83, color: '#fff3d6' },
+      { id: 'gamma2_vol', name: '', ra: 7.1458, dec: -70.4990, mag: 3.78, color: '#ffd9a8' },
+      { id: 'tau_gem', name: '', ra: 7.1857, dec: 30.2450, mag: 4.41, color: '#ffd9a8' },
+      { id: 'delta_mon', name: '', ra: 7.1977, dec: -0.4930, mag: 4.15, color: '#eef4ff' },
+      { id: 'delta_vol', name: '', ra: 7.2805, dec: -67.9570, mag: 3.97, color: '#ffd9a8' },
+      { id: 'pi_pup', name: '', ra: 7.2857, dec: -37.0970, mag: 2.71, color: '#ffb87a' },
+      { id: 'lambda_gem', name: '', ra: 7.3015, dec: 16.5400, mag: 3.58, color: '#eef4ff' },
+      { id: 'wasat', name: '', ra: 7.3354, dec: 21.9820, mag: 3.50, color: '#fff3d6' },
+      { id: 'aludra', name: 'アルドラ', ra: 7.4016, dec: -29.3030, mag: 2.45, color: '#cfe2ff' },
+      { id: 'gomeisa', name: '', ra: 7.4525, dec: 8.2890, mag: 2.89, color: '#dceaff' },
+      { id: 'castor', name: 'カストル', ra: 7.5766, dec: 31.8880, mag: 1.58, color: '#eef4ff' },
+      { id: 'ups_gem', name: '', ra: 7.5987, dec: 26.8960, mag: 4.06, color: '#ffd9a8' },
+      { id: 'procyon', name: 'プロキオン', ra: 7.6551, dec: 5.2250, mag: 0.40, color: '#fff6e0' },
+      { id: 'alpha_mon', name: '', ra: 7.6875, dec: -9.5510, mag: 3.94, color: '#ffd9a8' },
+      { id: 'pollux', name: 'ポルックス', ra: 7.7553, dec: 28.0260, mag: 1.16, color: '#ffd9a8' },
+      { id: 'naos', name: '', ra: 8.0597, dec: -40.0030, mag: 2.21, color: '#c7ddff' },
+      { id: 'rho_pup', name: '', ra: 8.1257, dec: -24.3040, mag: 2.83, color: '#fff3d6' },
+      { id: 'eps_vol', name: '', ra: 8.1322, dec: -68.6170, mag: 4.35, color: '#cfe2ff' },
+      { id: 'regor', name: 'レゴール', ra: 8.1589, dec: -47.3370, mag: 1.75, color: '#c7ddff' },
+      { id: 'altarf', name: '', ra: 8.2753, dec: 9.1850, mag: 3.53, color: '#ffb87a' },
+      { id: 'alpha_cha', name: '', ra: 8.3088, dec: -76.9200, mag: 4.05, color: '#fff3d6' },
+      { id: 'avior', name: 'アヴィオール', ra: 8.3753, dec: -59.5100, mag: 1.86, color: '#ffb87a' },
+      { id: 'c31_lyn', name: '', ra: 8.3806, dec: 43.1880, mag: 4.25, color: '#ffb87a' },
+      { id: 'beta_vol', name: '', ra: 8.4289, dec: -66.1370, mag: 3.77, color: '#ffd9a8' },
+      { id: 'omicron_uma', name: '', ra: 8.5044, dec: 60.7180, mag: 3.35, color: '#ffd9a8' },
+      { id: 'delta_hya', name: '', ra: 8.6276, dec: 5.7040, mag: 4.14, color: '#eef4ff' },
+      { id: 'sigma_hya', name: '', ra: 8.6459, dec: 3.3410, mag: 4.45, color: '#ffd9a8' },
+      { id: 'beta_pyx', name: '', ra: 8.6684, dec: -35.3080, mag: 3.97, color: '#ffd9a8' },
+      { id: 'eta_hya', name: '', ra: 8.7204, dec: 3.3990, mag: 4.30, color: '#cfe2ff' },
+      { id: 'asellus_b', name: '', ra: 8.7214, dec: 21.4680, mag: 4.66, color: '#eef4ff' },
+      { id: 'alpha_pyx', name: '', ra: 8.7265, dec: -33.1860, mag: 3.68, color: '#cfe2ff' },
+      { id: 'asellus_a', name: '', ra: 8.7447, dec: 18.1540, mag: 3.94, color: '#ffd9a8' },
+      { id: 'alsephina', name: 'アルセフィナ', ra: 8.7451, dec: -54.7090, mag: 1.93, color: '#eef4ff' },
+      { id: 'iota_cnc', name: '', ra: 8.7778, dec: 28.7650, mag: 4.02, color: '#ffd9a8' },
+      { id: 'eps_hya', name: '', ra: 8.7796, dec: 6.4190, mag: 3.38, color: '#fff3d6' },
+      { id: 'rho_hya', name: '', ra: 8.8072, dec: 5.8380, mag: 4.35, color: '#eef4ff' },
+      { id: 'gamma_pyx', name: '', ra: 8.8422, dec: -27.7100, mag: 4.02, color: '#ffbe86' },
+      { id: 'zeta_hya', name: '', ra: 8.9232, dec: 5.9460, mag: 3.11, color: '#ffd9a8' },
+      { id: 'acubens', name: '', ra: 8.9748, dec: 11.8580, mag: 4.26, color: '#eef4ff' },
+      { id: 'iota_uma', name: '', ra: 8.9868, dec: 48.0420, mag: 3.12, color: '#eef4ff' },
+      { id: 'c10_uma', name: '', ra: 9.0107, dec: 41.7830, mag: 3.96, color: '#eef4ff' },
+      { id: 'alpha_vol', name: '', ra: 9.0408, dec: -66.3960, mag: 4.00, color: '#eef4ff' },
+      { id: 'kappa_uma', name: '', ra: 9.0604, dec: 47.1570, mag: 3.57, color: '#eef4ff' },
+      { id: 'suhail', name: '', ra: 9.1333, dec: -43.4330, mag: 2.23, color: '#ffb87a' },
+      { id: 'miaplacidus', name: 'ミアプラキドゥス', ra: 9.2200, dec: -69.7170, mag: 1.67, color: '#eef4ff' },
+      { id: 'theta_hya', name: '', ra: 9.2394, dec: 2.3140, mag: 3.89, color: '#cfe2ff' },
+      { id: 'aspidiske', name: '', ra: 9.2849, dec: -59.2750, mag: 2.21, color: '#fff3d6' },
+      { id: 'c38_lyn', name: '', ra: 9.3141, dec: 36.8030, mag: 3.82, color: '#eef4ff' },
+      { id: 'alpha_lyn', name: '', ra: 9.3509, dec: 34.3930, mag: 3.14, color: '#ffbe86' },
+      { id: 'kappa_vel', name: '', ra: 9.3685, dec: -55.0110, mag: 2.47, color: '#cfe2ff' },
+      { id: 'alphard', name: 'アルファルド', ra: 9.4598, dec: -8.6590, mag: 1.99, color: '#ffb87a' },
+      { id: 'eps_ant', name: '', ra: 9.4874, dec: -35.9510, mag: 4.51, color: '#ffd9a8' },
+      { id: 'psi_vel', name: '', ra: 9.5117, dec: -40.4670, mag: 3.60, color: '#fff3d6' },
+      { id: 'theta_uma', name: '', ra: 9.5476, dec: 51.6770, mag: 3.17, color: '#fff3d6' },
+      { id: 'iota_hya', name: '', ra: 9.6643, dec: -1.1430, mag: 3.90, color: '#ffd9a8' },
+      { id: 'eps_leo', name: '', ra: 9.7642, dec: 23.7740, mag: 2.97, color: '#ffd9a8' },
+      { id: 'ups_uma', name: '', ra: 9.8498, dec: 59.0390, mag: 3.78, color: '#fff3d6' },
+      { id: 'phi_uma', name: '', ra: 9.8684, dec: 54.0640, mag: 4.55, color: '#eef4ff' },
+      { id: 'gamma_sex', name: '', ra: 9.8751, dec: -8.1050, mag: 5.07, color: '#eef4ff' },
+      { id: 'rasalas', name: '', ra: 9.8794, dec: 26.0070, mag: 3.88, color: '#ffd9a8' },
+      { id: 'phi_vel', name: '', ra: 9.9477, dec: -54.5680, mag: 3.52, color: '#cfe2ff' },
+      { id: 'eta_leo', name: '', ra: 10.1222, dec: 16.7630, mag: 3.48, color: '#eef4ff' },
+      { id: 'c21_lmi', name: '', ra: 10.1238, dec: 35.2450, mag: 4.49, color: '#eef4ff' },
+      { id: 'alpha_sex', name: '', ra: 10.1323, dec: -0.3720, mag: 4.48, color: '#cfe2ff' },
+      { id: 'regulus', name: 'レグルス', ra: 10.1395, dec: 11.9670, mag: 1.36, color: '#cfe2ff' },
+      { id: 'lambda_hya', name: '', ra: 10.1765, dec: -12.3540, mag: 3.61, color: '#ffd9a8' },
+      { id: 'omega_car', name: '', ra: 10.2289, dec: -70.0380, mag: 3.29, color: '#cfe2ff' },
+      { id: 'adhafara', name: '', ra: 10.2782, dec: 23.4170, mag: 3.43, color: '#fff3d6' },
+      { id: 'lambda_uma', name: '', ra: 10.2849, dec: 42.9140, mag: 3.45, color: '#eef4ff' },
+      { id: 'algieba', name: 'アルギエバ', ra: 10.3329, dec: 19.8410, mag: 2.01, color: '#ffd9a8' },
+      { id: 'mu_uma', name: '', ra: 10.3721, dec: 41.4990, mag: 3.06, color: '#ffbe86' },
+      { id: 'mu_hya', name: '', ra: 10.4349, dec: -16.8360, mag: 3.83, color: '#ffd9a8' },
+      { id: 'alpha_ant', name: '', ra: 10.4525, dec: -31.0680, mag: 4.28, color: '#ffbe86' },
+      { id: 'beta_lmi', name: '', ra: 10.4647, dec: 36.7070, mag: 4.20, color: '#ffd9a8' },
+      { id: 'delta_sex', name: '', ra: 10.4913, dec: -2.7390, mag: 5.19, color: '#eef4ff' },
+      { id: 'beta_sex', name: '', ra: 10.5049, dec: -0.6370, mag: 5.08, color: '#cfe2ff' },
+      { id: 'theta_car', name: '', ra: 10.7159, dec: -64.3940, mag: 2.74, color: '#cfe2ff' },
+      { id: 'delta2_cha', name: '', ra: 10.7545, dec: -80.4700, mag: 5.46, color: '#cfe2ff' },
+      { id: 'mu_vel', name: '', ra: 10.7795, dec: -49.4200, mag: 2.69, color: '#fff3d6' },
+      { id: 'nu_hya', name: '', ra: 10.8271, dec: -16.1940, mag: 3.11, color: '#ffd9a8' },
+      { id: 'praecipua', name: '', ra: 10.8885, dec: 34.2150, mag: 3.79, color: '#ffd9a8' },
+      { id: 'alpha_crt', name: '', ra: 10.9963, dec: -18.2990, mag: 4.08, color: '#ffd9a8' },
+      { id: 'merak', name: 'メラク', ra: 11.0307, dec: 56.3820, mag: 2.34, color: '#eef4ff' },
+      { id: 'dubhe', name: 'ドゥーベ', ra: 11.0621, dec: 61.7510, mag: 1.81, color: '#ffdfb0' },
+      { id: 'psi_uma', name: '', ra: 11.1611, dec: 44.4980, mag: 3.00, color: '#ffd9a8' },
+      { id: 'beta_crt', name: '', ra: 11.1943, dec: -22.8260, mag: 4.46, color: '#eef4ff' },
+      { id: 'zosma', name: '', ra: 11.2351, dec: 20.5240, mag: 2.56, color: '#eef4ff' },
+      { id: 'chertan', name: '', ra: 11.2373, dec: 15.4300, mag: 3.33, color: '#eef4ff' },
+      { id: 'xi_uma', name: '', ra: 11.3031, dec: 31.5310, mag: 3.79, color: '#fff3d6' },
+      { id: 'nu_uma', name: '', ra: 11.3080, dec: 33.0940, mag: 3.49, color: '#ffd9a8' },
+      { id: 'delta_crt', name: '', ra: 11.3223, dec: -14.7780, mag: 3.56, color: '#ffd9a8' },
+      { id: 'eps_crt', name: '', ra: 11.4102, dec: -10.8590, mag: 4.81, color: '#ffd9a8' },
+      { id: 'gamma_crt', name: '', ra: 11.4147, dec: -17.6840, mag: 4.06, color: '#eef4ff' },
+      { id: 'giausar', name: '', ra: 11.5234, dec: 69.3310, mag: 3.82, color: '#ffbe86' },
+      { id: 'xi_hya', name: '', ra: 11.5500, dec: -31.8580, mag: 3.54, color: '#fff3d6' },
+      { id: 'theta_crt', name: '', ra: 11.6114, dec: -9.8020, mag: 4.70, color: '#eef4ff' },
+      { id: 'zeta_crt', name: '', ra: 11.7461, dec: -18.3510, mag: 4.71, color: '#eef4ff' },
+      { id: 'lambda_mus', name: '', ra: 11.7601, dec: -66.7290, mag: 3.63, color: '#eef4ff' },
+      { id: 'chi_uma', name: '', ra: 11.7675, dec: 47.7790, mag: 3.69, color: '#ffd9a8' },
+      { id: 'denebola', name: 'デネボラ', ra: 11.8177, dec: 14.5720, mag: 2.14, color: '#eef4ff' },
+      { id: 'zavijava', name: '', ra: 11.8449, dec: 1.7650, mag: 3.59, color: '#fff3d6' },
+      { id: 'beta_hya', name: '', ra: 11.8818, dec: -33.9080, mag: 4.29, color: '#cfe2ff' },
+      { id: 'phecda', name: 'フェクダ', ra: 11.8972, dec: 53.6950, mag: 2.41, color: '#eef4ff' },
+      { id: 'eps_cha', name: '', ra: 11.9938, dec: -78.2220, mag: 4.88, color: '#cfe2ff' },
+      { id: 'delta_cen', name: '', ra: 12.1393, dec: -50.7220, mag: 2.58, color: '#cfe2ff' },
+      { id: 'minkar', name: '', ra: 12.1687, dec: -22.6200, mag: 3.02, color: '#ffb87a' },
+      { id: 'imai', name: 'イマイ', ra: 12.2524, dec: -58.7490, mag: 2.79, color: '#cfe2ff' },
+      { id: 'megrez', name: 'メグレズ', ra: 12.2571, dec: 57.0330, mag: 3.32, color: '#eef4ff' },
+      { id: 'gienah_crv', name: '', ra: 12.2635, dec: -17.5420, mag: 2.58, color: '#cfe2ff' },
+      { id: 'eps_mus', name: '', ra: 12.2929, dec: -67.9610, mag: 4.06, color: '#ffbe86' },
+      { id: 'beta_cha', name: '', ra: 12.3058, dec: -79.3120, mag: 4.24, color: '#cfe2ff' },
+      { id: 'zaniah', name: '', ra: 12.3317, dec: -0.6670, mag: 3.89, color: '#eef4ff' },
+      { id: 'acrux', name: 'アクルックス', ra: 12.4433, dec: -63.0990, mag: 0.77, color: '#c7ddff' },
+      { id: 'gamma_com', name: '', ra: 12.4489, dec: 28.2680, mag: 4.35, color: '#ffd9a8' },
+      { id: 'algorab', name: '', ra: 12.4977, dec: -16.5150, mag: 2.94, color: '#eef4ff' },
+      { id: 'gacrux', name: 'ガクルックス', ra: 12.5195, dec: -57.1130, mag: 1.59, color: '#ffbe86' },
+      { id: 'gamma_mus', name: '', ra: 12.5411, dec: -72.1330, mag: 3.84, color: '#cfe2ff' },
+      { id: 'kappa_dra', name: '', ra: 12.5581, dec: 69.7880, mag: 3.85, color: '#cfe2ff' },
+      { id: 'chara', name: '', ra: 12.5624, dec: 41.3580, mag: 4.24, color: '#fff3d6' },
+      { id: 'kraz', name: '', ra: 12.5731, dec: -23.3970, mag: 2.65, color: '#ffd9a8' },
+      { id: 'alpha_mus', name: '', ra: 12.6197, dec: -69.1360, mag: 2.69, color: '#c7ddff' },
+      { id: 'gamma_cen', name: '', ra: 12.6919, dec: -48.9600, mag: 2.20, color: '#eef4ff' },
+      { id: 'porrima', name: '', ra: 12.6943, dec: -1.4490, mag: 2.74, color: '#fff3d6' },
+      { id: 'beta_mus', name: '', ra: 12.7713, dec: -68.1080, mag: 3.04, color: '#cfe2ff' },
+      { id: 'mimosa', name: 'ミモザ', ra: 12.7953, dec: -59.6890, mag: 1.25, color: '#c7ddff' },
+      { id: 'alioth', name: 'アリオト', ra: 12.9005, dec: 55.9600, mag: 1.76, color: '#eef4ff' },
+      { id: 'delta_vir', name: '', ra: 12.9267, dec: 3.3970, mag: 3.39, color: '#ff9e75' },
+      { id: 'cor_caroli', name: 'コル・カロリ', ra: 12.9335, dec: 38.3150, mag: 5.61, color: '#eef4ff' },
+      { id: 'vindemiatrix', name: '', ra: 13.0363, dec: 10.9590, mag: 2.85, color: '#ffd9a8' },
+      { id: 'delta_mus', name: '', ra: 13.0379, dec: -71.5490, mag: 3.61, color: '#cfe2ff' },
+      { id: 'diadem', name: '', ra: 13.1665, dec: 17.5290, mag: 4.32, color: '#fff3d6' },
+      { id: 'beta_com', name: '', ra: 13.1979, dec: 27.8780, mag: 4.23, color: '#fff3d6' },
+      { id: 'gamma_hya', name: '', ra: 13.3153, dec: -23.1720, mag: 2.99, color: '#ffd9a8' },
+      { id: 'iota_cen', name: '', ra: 13.3433, dec: -36.7120, mag: 2.75, color: '#eef4ff' },
+      { id: 'mizar', name: 'ミザール', ra: 13.3987, dec: 54.9250, mag: 2.23, color: '#eef4ff' },
+      { id: 'spica', name: 'スピカ', ra: 13.4199, dec: -11.1610, mag: 0.98, color: '#c7ddff' },
+      { id: 'heze', name: '', ra: 13.5782, dec: -0.5960, mag: 3.38, color: '#eef4ff' },
+      { id: 'eps_cen', name: '', ra: 13.6648, dec: -53.4660, mag: 2.29, color: '#cfe2ff' },
+      { id: 'alkaid', name: 'アルカイド', ra: 13.7923, dec: 49.3130, mag: 1.85, color: '#cfe2ff' },
+      { id: 'nu_cen', name: '', ra: 13.8251, dec: -41.6880, mag: 3.41, color: '#cfe2ff' },
+      { id: 'mu_cen', name: '', ra: 13.8269, dec: -42.4740, mag: 3.47, color: '#cfe2ff' },
+      { id: 'muphrid', name: '', ra: 13.9114, dec: 18.3980, mag: 2.68, color: '#fff3d6' },
+      { id: 'zeta_cen', name: '', ra: 13.9257, dec: -47.2880, mag: 2.55, color: '#cfe2ff' },
+      { id: 'tau_vir', name: '', ra: 14.0275, dec: 1.5440, mag: 4.23, color: '#cfe2ff' },
+      { id: 'hadar', name: 'ハダル', ra: 14.0637, dec: -60.3730, mag: 0.61, color: '#c7ddff' },
+      { id: 'thuban', name: 'ツバン', ra: 14.0731, dec: 64.3760, mag: 3.67, color: '#eef4ff' },
+      { id: 'pi_hya', name: '', ra: 14.1062, dec: -26.6820, mag: 3.25, color: '#ffd9a8' },
+      { id: 'menkent', name: '', ra: 14.1114, dec: -36.3700, mag: 2.06, color: '#ffd9a8' },
+      { id: 'arcturus', name: 'アークトゥルス', ra: 14.2610, dec: 19.1820, mag: -0.05, color: '#ffc288' },
+      { id: 'syrma', name: '', ra: 14.2669, dec: -6.0000, mag: 4.07, color: '#fff3d6' },
+      { id: 'delta_oct', name: '', ra: 14.4487, dec: -83.6680, mag: 4.31, color: '#ffbe86' },
+      { id: 'rho_boo', name: '', ra: 14.5305, dec: 30.3710, mag: 3.57, color: '#ffd9a8' },
+      { id: 'seginus', name: '', ra: 14.5346, dec: 38.3080, mag: 3.04, color: '#eef4ff' },
+      { id: 'eta_cen', name: '', ra: 14.5918, dec: -42.1580, mag: 2.33, color: '#cfe2ff' },
+      { id: 'rigil_kentaurus', name: 'リギル・ケンタウルス', ra: 14.6597, dec: -60.8370, mag: 1.35, color: '#fff0c2' },
+      { id: 'zeta_boo', name: '', ra: 14.6858, dec: 13.7280, mag: 3.78, color: '#cfe2ff' },
+      { id: 'alpha_lup', name: '', ra: 14.6988, dec: -47.3880, mag: 2.30, color: '#c7ddff' },
+      { id: 'alpha_cir', name: '', ra: 14.7085, dec: -64.9750, mag: 3.18, color: '#eef4ff' },
+      { id: 'mu_vir', name: '', ra: 14.7177, dec: -5.6580, mag: 3.87, color: '#eef4ff' },
+      { id: 'izar', name: 'イザール', ra: 14.7498, dec: 27.0740, mag: 2.35, color: '#ffd9a8' },
+      { id: 'v109_vir', name: '', ra: 14.7708, dec: 1.8930, mag: 3.73, color: '#cfe2ff' },
+      { id: 'alpha_aps', name: '', ra: 14.7977, dec: -79.0450, mag: 3.83, color: '#ffd9a8' },
+      { id: 'kochab', name: 'コカブ', ra: 14.8451, dec: 74.1560, mag: 2.07, color: '#ffd9a8' },
+      { id: 'zubenelgenubi', name: '', ra: 14.8480, dec: -16.0420, mag: 2.75, color: '#eef4ff' },
+      { id: 'beta_lup', name: '', ra: 14.9755, dec: -43.1340, mag: 2.68, color: '#c7ddff' },
+      { id: 'kappa_cen', name: '', ra: 14.9860, dec: -42.1040, mag: 3.13, color: '#cfe2ff' },
+      { id: 'nekkar', name: '', ra: 15.0325, dec: 40.3910, mag: 3.49, color: '#ffd9a8' },
+      { id: 'sigma_lib', name: '', ra: 15.0679, dec: -25.2820, mag: 3.25, color: '#ffbe86' },
+      { id: 'zeta_lup', name: '', ra: 15.2047, dec: -52.0990, mag: 3.41, color: '#ffd9a8' },
+      { id: 'delta_boo', name: '', ra: 15.2584, dec: 33.3150, mag: 3.46, color: '#ffd9a8' },
+      { id: 'zubeneschamali', name: '', ra: 15.2835, dec: -9.3830, mag: 2.61, color: '#dceaff' },
+      { id: 'beta_cir', name: '', ra: 15.2919, dec: -58.8010, mag: 4.07, color: '#eef4ff' },
+      { id: 'gamma_tra', name: '', ra: 15.3151, dec: -68.6800, mag: 2.87, color: '#eef4ff' },
+      { id: 'pherkad', name: 'フェルカド', ra: 15.3455, dec: 71.8340, mag: 3.00, color: '#e2ecff' },
+      { id: 'delta_lup', name: '', ra: 15.3562, dec: -40.6480, mag: 3.22, color: '#cfe2ff' },
+      { id: 'eps_lup', name: '', ra: 15.3780, dec: -44.6900, mag: 3.37, color: '#cfe2ff' },
+      { id: 'gamma_cir', name: '', ra: 15.3896, dec: -59.3210, mag: 4.48, color: '#cfe2ff' },
+      { id: 'iota_dra', name: 'エダシク', ra: 15.4155, dec: 58.9660, mag: 3.29, color: '#ffd9a8' },
+      { id: 'nusakan', name: '', ra: 15.4638, dec: 29.1060, mag: 3.66, color: '#eef4ff' },
+      { id: 'theta_crb', name: '', ra: 15.5488, dec: 31.3590, mag: 4.14, color: '#cfe2ff' },
+      { id: 'alphecca', name: 'アルフェッカ', ra: 15.5781, dec: 26.7150, mag: 2.22, color: '#eef4ff' },
+      { id: 'gamma_lup', name: '', ra: 15.5857, dec: -41.1670, mag: 2.80, color: '#c7ddff' },
+      { id: 'gamma_lib', name: '', ra: 15.5921, dec: -14.7900, mag: 3.91, color: '#ffd9a8' },
+      { id: 'gamma_crb', name: '', ra: 15.7124, dec: 26.2960, mag: 3.81, color: '#eef4ff' },
+      { id: 'ahfa', name: '', ra: 15.7343, dec: 77.7940, mag: 4.29, color: '#e2ecff' },
+      { id: 'delta_crb', name: '', ra: 15.8266, dec: 26.0680, mag: 4.59, color: '#fff3d6' },
+      { id: 'beta_tra', name: '', ra: 15.9191, dec: -63.4310, mag: 2.83, color: '#fff3d6' },
+      { id: 'eps_crb', name: '', ra: 15.9598, dec: 26.8780, mag: 4.14, color: '#ffd9a8' },
+      { id: 'pro_sco_pi', name: '', ra: 15.9809, dec: -26.1140, mag: 2.89, color: '#cfe2ff' },
+      { id: 'eta_lup', name: '', ra: 16.0021, dec: -38.3970, mag: 3.42, color: '#cfe2ff' },
+      { id: 'dschubba', name: '', ra: 16.0055, dec: -22.6220, mag: 2.29, color: '#cfe2ff' },
+      { id: 'theta_dra', name: '', ra: 16.0315, dec: 58.5650, mag: 4.01, color: '#fff3d6' },
+      { id: 'graffias', name: '', ra: 16.0906, dec: -19.8050, mag: 2.56, color: '#cfe2ff' },
+      { id: 'phi_her', name: '', ra: 16.1461, dec: 44.9350, mag: 4.23, color: '#cfe2ff' },
+      { id: 'delta_oph', name: '', ra: 16.2391, dec: -3.6940, mag: 2.73, color: '#ffbe86' },
+      { id: 'anwar', name: '', ra: 16.2917, dec: 75.7550, mag: 4.95, color: '#e2ecff' },
+      { id: 'eps_oph', name: '', ra: 16.3053, dec: -4.6920, mag: 3.23, color: '#ffd9a8' },
+      { id: 'gamma2_nor', name: '', ra: 16.3307, dec: -50.1560, mag: 4.01, color: '#ffd9a8' },
+      { id: 'delta1_aps', name: '', ra: 16.3391, dec: -78.6960, mag: 4.68, color: '#ff9e75' },
+      { id: 'sigma_sco', name: '', ra: 16.3531, dec: -25.5930, mag: 2.90, color: '#cfe2ff' },
+      { id: 'gamma_her', name: '', ra: 16.3653, dec: 19.1530, mag: 3.74, color: '#fff3d6' },
+      { id: 'eta_dra', name: 'アセイ', ra: 16.3999, dec: 61.5140, mag: 2.73, color: '#ffd9a8' },
+      { id: 'eps_nor', name: '', ra: 16.4531, dec: -47.5550, mag: 4.46, color: '#cfe2ff' },
+      { id: 'antares', name: 'アンタレス', ra: 16.4901, dec: -26.4320, mag: 1.06, color: '#ff9e75' },
+      { id: 'kornephoros', name: '', ra: 16.5037, dec: 21.4900, mag: 2.78, color: '#ffd9a8' },
+      { id: 'lambda_oph', name: '', ra: 16.5152, dec: 1.9840, mag: 3.82, color: '#eef4ff' },
+      { id: 'gamma_aps', name: '', ra: 16.5575, dec: -78.8970, mag: 3.86, color: '#ffd9a8' },
+      { id: 'sigma_her', name: '', ra: 16.5684, dec: 42.4370, mag: 4.20, color: '#cfe2ff' },
+      { id: 'tau_sco', name: '', ra: 16.5981, dec: -28.2160, mag: 2.82, color: '#cfe2ff' },
+      { id: 'zeta_oph', name: '', ra: 16.6193, dec: -10.5670, mag: 2.54, color: '#cfe2ff' },
+      { id: 'zeta_her', name: '', ra: 16.6881, dec: 31.6030, mag: 2.81, color: '#fff3d6' },
+      { id: 'eta_her', name: '', ra: 16.7149, dec: 38.9220, mag: 3.48, color: '#ffd9a8' },
+      { id: 'beta_aps', name: '', ra: 16.7179, dec: -77.5170, mag: 4.23, color: '#ffbe86' },
+      { id: 'urodelus', name: '', ra: 16.7662, dec: 82.0370, mag: 4.21, color: '#ffecd2' },
+      { id: 'atria', name: 'アトリア', ra: 16.8111, dec: -69.0280, mag: 1.91, color: '#ffb87a' },
+      { id: 'eta_ara', name: '', ra: 16.8298, dec: -59.0410, mag: 3.77, color: '#ffd9a8' },
+      { id: 'epsilon_sco', name: '', ra: 16.8361, dec: -34.2930, mag: 2.29, color: '#ffd9a8' },
+      { id: 'mu1_sco', name: '', ra: 16.8645, dec: -38.0470, mag: 3.00, color: '#cfe2ff' },
+      { id: 'zeta_sco', name: '', ra: 16.9097, dec: -42.3610, mag: 3.62, color: '#ffd9a8' },
+      { id: 'kappa_oph', name: '', ra: 16.9611, dec: 9.3750, mag: 3.19, color: '#ffd9a8' },
+      { id: 'zeta_ara', name: '', ra: 16.9770, dec: -55.9900, mag: 3.12, color: '#ffb87a' },
+      { id: 'eps_her', name: '', ra: 17.0048, dec: 30.9260, mag: 3.92, color: '#eef4ff' },
+      { id: 'zeta_dra', name: '', ra: 17.1465, dec: 65.7150, mag: 3.17, color: '#cfe2ff' },
+      { id: 'sabik', name: '', ra: 17.1729, dec: -15.7250, mag: 2.43, color: '#eef4ff' },
+      { id: 'eta_sco', name: '', ra: 17.2025, dec: -43.2390, mag: 3.32, color: '#fff3d6' },
+      { id: 'rasalgethi', name: '', ra: 17.2441, dec: 14.3900, mag: 2.78, color: '#ff9e75' },
+      { id: 'delta_her', name: '', ra: 17.2505, dec: 24.8390, mag: 3.12, color: '#eef4ff' },
+      { id: 'pi_her', name: '', ra: 17.2508, dec: 36.8090, mag: 3.16, color: '#ffb87a' },
+      { id: 'rho_her', name: '', ra: 17.3947, dec: 37.1460, mag: 4.15, color: '#cfe2ff' },
+      { id: 'beta_ara', name: '', ra: 17.4217, dec: -55.5300, mag: 2.84, color: '#ffb87a' },
+      { id: 'gamma_ara', name: '', ra: 17.4233, dec: -56.3780, mag: 3.31, color: '#cfe2ff' },
+      { id: 'rastaban', name: 'ラスタバン', ra: 17.5072, dec: 52.3010, mag: 2.79, color: '#ffd9a8' },
+      { id: 'delta_ara', name: '', ra: 17.5183, dec: -60.6840, mag: 3.60, color: '#fff3d6' },
+      { id: 'alpha_ara', name: '', ra: 17.5307, dec: -49.8760, mag: 2.84, color: '#cfe2ff' },
+      { id: 'yildun', name: '', ra: 17.5369, dec: 86.5870, mag: 4.35, color: '#e2ecff' },
+      { id: 'kuma', name: '', ra: 17.5378, dec: 55.1730, mag: 4.86, color: '#eef4ff' },
+      { id: 'shaula', name: 'シャウラ', ra: 17.5601, dec: -37.1040, mag: 1.62, color: '#cfe2ff' },
+      { id: 'rasalhague', name: 'ラス・アルハゲ', ra: 17.5823, dec: 12.5600, mag: 2.08, color: '#eef4ff' },
+      { id: 'sargas', name: 'サルガス', ra: 17.6220, dec: -42.9980, mag: 1.86, color: '#fff3d6' },
+      { id: 'xi_ser', name: '', ra: 17.6265, dec: -15.3990, mag: 3.54, color: '#fff3d6' },
+      { id: 'kappa_sco', name: '', ra: 17.7081, dec: -39.0300, mag: 2.39, color: '#cfe2ff' },
+      { id: 'beta_oph', name: '', ra: 17.7245, dec: 4.5670, mag: 2.76, color: '#ffd9a8' },
+      { id: 'mu_her', name: '', ra: 17.7743, dec: 27.7210, mag: 3.42, color: '#fff3d6' },
+      { id: 'iota_sco', name: '', ra: 17.7931, dec: -40.1270, mag: 2.99, color: '#fff3d6' },
+      { id: 'xi_dra', name: '', ra: 17.8921, dec: 56.8730, mag: 3.73, color: '#ffd9a8' },
+      { id: 'theta_her', name: '', ra: 17.9375, dec: 37.2510, mag: 3.86, color: '#ffd9a8' },
+      { id: 'eltanin', name: 'エルタニン', ra: 17.9434, dec: 51.4890, mag: 2.24, color: '#ffb87a' },
+      { id: 'xi_her', name: '', ra: 17.9627, dec: 29.2480, mag: 3.70, color: '#ffd9a8' },
+      { id: 'nu_oph', name: '', ra: 17.9838, dec: -9.7740, mag: 3.32, color: '#ffd9a8' },
+      { id: 'alnasl', name: '', ra: 18.0968, dec: -30.4240, mag: 2.98, color: '#ffd9a8' },
+      { id: 'omicron_her', name: '', ra: 18.1257, dec: 28.7620, mag: 3.84, color: '#cfe2ff' },
+      { id: 'eps_tel', name: '', ra: 18.1871, dec: -45.9540, mag: 4.52, color: '#ffd9a8' },
+      { id: 'phi_dra', name: '', ra: 18.3459, dec: 71.3380, mag: 4.22, color: '#cfe2ff' },
+      { id: 'kaus_media', name: '', ra: 18.3499, dec: -29.8280, mag: 2.72, color: '#ffb87a' },
+      { id: 'chi_dra', name: '', ra: 18.3509, dec: 72.7330, mag: 3.55, color: '#fff3d6' },
+      { id: 'eta_ser', name: '', ra: 18.3551, dec: -2.8990, mag: 3.23, color: '#ffd9a8' },
+      { id: 'kaus_australis', name: 'カウス・アウストラリス', ra: 18.4029, dec: -34.3850, mag: 1.79, color: '#cfe2ff' },
+      { id: 'alpha_tel', name: '', ra: 18.4495, dec: -45.9680, mag: 3.49, color: '#cfe2ff' },
+      { id: 'kaus_borealis', name: '', ra: 18.4662, dec: -25.4220, mag: 2.82, color: '#ffd9a8' },
+      { id: 'zeta_tel', name: '', ra: 18.4805, dec: -49.0710, mag: 4.10, color: '#ffbe86' },
+      { id: 'theta_cra', name: '', ra: 18.5584, dec: -42.3120, mag: 4.62, color: '#cfe2ff' },
+      { id: 'alpha_sct', name: '', ra: 18.5868, dec: -8.2440, mag: 3.85, color: '#ffbe86' },
+      { id: 'delta_sct', name: '', ra: 18.7045, dec: -9.0530, mag: 4.70, color: '#fff3d6' },
+      { id: 'zeta_lyr', name: '', ra: 18.7462, dec: 37.6050, mag: 4.34, color: '#eef4ff' },
+      { id: 'phi_sgr', name: '', ra: 18.7609, dec: -26.9910, mag: 3.17, color: '#cfe2ff' },
+      { id: 'beta_sct', name: '', ra: 18.7863, dec: -4.7480, mag: 4.22, color: '#ffd9a8' },
+      { id: 'sheliak', name: '', ra: 18.8347, dec: 33.3630, mag: 3.52, color: '#cfe2ff' },
+      { id: 'delta_lyr', name: '', ra: 18.9084, dec: 36.8990, mag: 4.22, color: '#ffbe86' },
+      { id: 'nunki', name: 'ヌンキ', ra: 18.9211, dec: -26.2970, mag: 2.05, color: '#cfe2ff' },
+      { id: 'theta_ser', name: '', ra: 18.9370, dec: 4.2040, mag: 4.62, color: '#eef4ff' },
+      { id: 'eps_cra', name: '', ra: 18.9787, dec: -37.1070, mag: 4.83, color: '#fff3d6' },
+      { id: 'sulafat', name: '', ra: 18.9824, dec: 32.6900, mag: 3.25, color: '#cfe2ff' },
+      { id: 'ascella', name: '', ra: 19.0435, dec: -29.8800, mag: 2.60, color: '#eef4ff' },
+      { id: 'deneb_okab', name: '', ra: 19.0902, dec: 13.8640, mag: 2.99, color: '#eef4ff' },
+      { id: 'lambda_aql', name: '', ra: 19.1041, dec: -4.8830, mag: 3.43, color: '#cfe2ff' },
+      { id: 'gamma_cra', name: '', ra: 19.1070, dec: -37.0630, mag: 4.23, color: '#fff3d6' },
+      { id: 'tau_sgr', name: '', ra: 19.1157, dec: -27.6700, mag: 3.32, color: '#ffd9a8' },
+      { id: 'alpha_cra', name: '', ra: 19.1579, dec: -37.9040, mag: 4.11, color: '#eef4ff' },
+      { id: 'beta_cra', name: '', ra: 19.1671, dec: -39.3410, mag: 4.10, color: '#ffd9a8' },
+      { id: 'altais', name: '', ra: 19.2093, dec: 67.6620, mag: 3.07, color: '#ffd9a8' },
+      { id: 'delta_aql', name: '', ra: 19.4250, dec: 3.1150, mag: 3.36, color: '#fff3d6' },
+      { id: 'anser', name: '', ra: 19.4784, dec: 24.6650, mag: 4.44, color: '#ffbe86' },
+      { id: 'alpha_sge', name: '', ra: 19.6683, dec: 18.0140, mag: 4.39, color: '#fff3d6' },
+      { id: 'beta_sge', name: '', ra: 19.6841, dec: 17.4760, mag: 4.39, color: '#fff3d6' },
+      { id: 'tarazed', name: '', ra: 19.7710, dec: 10.6130, mag: 2.72, color: '#ffd9a8' },
+      { id: 'delta_sge', name: '', ra: 19.7898, dec: 18.5340, mag: 3.68, color: '#ffbe86' },
+      { id: 'eps_dra', name: '', ra: 19.8029, dec: 70.2680, mag: 3.84, color: '#ffd9a8' },
+      { id: 'eta_aql', name: '', ra: 19.8745, dec: 1.0060, mag: 3.87, color: '#fff3d6' },
+      { id: 'alshain', name: '', ra: 19.9219, dec: 6.4070, mag: 3.71, color: '#fff3d6' },
+      { id: 'gamma_sge', name: '', ra: 19.9793, dec: 19.4920, mag: 3.51, color: '#ffb87a' },
+      { id: 'delta_pav', name: '', ra: 20.1455, dec: -66.1820, mag: 3.55, color: '#fff3d6' },
+      { id: 'theta_aql', name: '', ra: 20.1884, dec: -0.8220, mag: 3.24, color: '#cfe2ff' },
+      { id: 'c23_vul', name: '', ra: 20.2628, dec: 27.8140, mag: 4.50, color: '#ffb87a' },
+      { id: 'algedi', name: '', ra: 20.2941, dec: -12.5080, mag: 4.30, color: '#ffd9a8' },
+      { id: 'dabih', name: '', ra: 20.3502, dec: -14.7810, mag: 3.05, color: '#fff3d6' },
+      { id: 'peacock', name: 'ピーコック', ra: 20.4275, dec: -56.7350, mag: 1.94, color: '#cfe2ff' },
+      { id: 'eps_del', name: '', ra: 20.5535, dec: 11.3030, mag: 4.03, color: '#cfe2ff' },
+      { id: 'rotanev', name: '', ra: 20.6258, dec: 14.5950, mag: 3.64, color: '#fff3d6' },
+      { id: 'alpha_ind', name: '', ra: 20.6261, dec: -47.2910, mag: 3.11, color: '#ffd9a8' },
+      { id: 'sualocin', name: '', ra: 20.6606, dec: 15.9120, mag: 3.77, color: '#cfe2ff' },
+      { id: 'delta_del', name: '', ra: 20.7243, dec: 15.0750, mag: 4.43, color: '#eef4ff' },
+      { id: 'beta_pav', name: '', ra: 20.7493, dec: -66.2030, mag: 3.42, color: '#eef4ff' },
+      { id: 'psi_cap', name: '', ra: 20.7683, dec: -25.2710, mag: 4.13, color: '#fff3d6' },
+      { id: 'gamma_del', name: '', ra: 20.7775, dec: 16.1240, mag: 5.15, color: '#ffd9a8' },
+      { id: 'eps_aqr', name: '', ra: 20.7946, dec: -9.4960, mag: 3.78, color: '#eef4ff' },
+      { id: 'alpha_mic', name: '', ra: 20.8328, dec: -33.7800, mag: 4.89, color: '#ffd9a8' },
+      { id: 'omega_cap', name: '', ra: 20.8637, dec: -26.9190, mag: 4.12, color: '#ffbe86' },
+      { id: 'beta_ind', name: '', ra: 20.9135, dec: -58.4540, mag: 3.67, color: '#ffbe86' },
+      { id: 'gamma_mic', name: '', ra: 21.0215, dec: -32.2580, mag: 4.67, color: '#ffd9a8' },
+      { id: 'theta_cap', name: '', ra: 21.0991, dec: -17.2330, mag: 4.08, color: '#eef4ff' },
+      { id: 'gamma_equ', name: '', ra: 21.1723, dec: 10.1320, mag: 4.70, color: '#fff3d6' },
+      { id: 'delta_equ', name: '', ra: 21.2413, dec: 10.0070, mag: 4.47, color: '#fff3d6' },
+      { id: 'kitalpha', name: '', ra: 21.2637, dec: 5.2480, mag: 3.92, color: '#fff3d6' },
+      { id: 'eps_mic', name: '', ra: 21.2990, dec: -32.1720, mag: 4.71, color: '#eef4ff' },
+      { id: 'alderamin', name: 'アルデラミン', ra: 21.3097, dec: 62.5860, mag: 2.45, color: '#eef4ff' },
+      { id: 'theta_ind', name: '', ra: 21.3311, dec: -53.4490, mag: 4.39, color: '#eef4ff' },
+      { id: 'theta1_mic', name: '', ra: 21.3460, dec: -40.8090, mag: 4.80, color: '#eef4ff' },
+      { id: 'iota_cap', name: '', ra: 21.3708, dec: -16.8340, mag: 4.28, color: '#fff3d6' },
+      { id: 'zeta_cap', name: '', ra: 21.4445, dec: -22.4110, mag: 3.77, color: '#fff3d6' },
+      { id: 'alfirk', name: 'アルフィルク', ra: 21.4777, dec: 70.5610, mag: 3.23, color: '#cfe2ff' },
+      { id: 'sadalsuud', name: '', ra: 21.5260, dec: -5.5710, mag: 2.90, color: '#fff3d6' },
+      { id: 'nashira', name: '', ra: 21.6682, dec: -16.6620, mag: 3.69, color: '#eef4ff' },
+      { id: 'nu_oct', name: '', ra: 21.6913, dec: -77.3900, mag: 3.73, color: '#ffd9a8' },
+      { id: 'enif', name: 'エニフ', ra: 21.7364, dec: 9.8750, mag: 2.38, color: '#ffd9a8' },
+      { id: 'kappa_peg', name: '', ra: 21.7441, dec: 25.6450, mag: 4.14, color: '#fff3d6' },
+      { id: 'deneb_algedi', name: '', ra: 21.7840, dec: -16.1270, mag: 2.85, color: '#eef4ff' },
+      { id: 'gamma_gru', name: '', ra: 21.8988, dec: -37.3650, mag: 3.00, color: '#cfe2ff' },
+      { id: 'sadalmelik', name: '', ra: 22.0964, dec: -0.3200, mag: 2.95, color: '#fff3d6' },
+      { id: 'iota_aqr', name: '', ra: 22.1073, dec: -13.8700, mag: 4.29, color: '#cfe2ff' },
+      { id: 'iota_peg', name: '', ra: 22.1169, dec: 25.3450, mag: 3.77, color: '#ffd9a8' },
+      { id: 'alnair', name: 'アルナイル', ra: 22.1372, dec: -46.9610, mag: 1.73, color: '#cfe2ff' },
+      { id: 'pi_peg', name: '', ra: 22.1665, dec: 33.1780, mag: 4.28, color: '#ffd9a8' },
+      { id: 'baham', name: '', ra: 22.1700, dec: 6.1980, mag: 3.52, color: '#eef4ff' },
+      { id: 'zeta_cep', name: '', ra: 22.1809, dec: 58.2010, mag: 3.39, color: '#ffb87a' },
+      { id: 'alpha_tuc', name: '', ra: 22.3083, dec: -60.2600, mag: 2.87, color: '#ffb87a' },
+      { id: 'sadachbia', name: '', ra: 22.3609, dec: -1.3870, mag: 3.86, color: '#eef4ff' },
+      { id: 'beta_lac', name: '', ra: 22.3927, dec: 52.2290, mag: 4.42, color: '#ffd9a8' },
+      { id: 'pi_aqr', name: '', ra: 22.4213, dec: 1.3770, mag: 4.80, color: '#cfe2ff' },
+      { id: 'delta_tuc', name: '', ra: 22.4555, dec: -64.9660, mag: 4.51, color: '#cfe2ff' },
+      { id: 'zeta_aqr', name: '', ra: 22.4805, dec: -0.0200, mag: 3.65, color: '#fff3d6' },
+      { id: 'delta1_gru', name: '', ra: 22.4878, dec: -43.4960, mag: 3.97, color: '#ffd9a8' },
+      { id: 'c5_lac', name: '', ra: 22.4922, dec: 47.7070, mag: 4.34, color: '#ffbe86' },
+      { id: 'alpha_lac', name: '', ra: 22.5215, dec: 50.2820, mag: 3.76, color: '#eef4ff' },
+      { id: 'beta_psa', name: '', ra: 22.5251, dec: -32.3460, mag: 4.29, color: '#eef4ff' },
+      { id: 'eta_aqr', name: '', ra: 22.5893, dec: -0.1170, mag: 4.04, color: '#cfe2ff' },
+      { id: 'eps_psa', name: '', ra: 22.6776, dec: -27.0440, mag: 4.18, color: '#cfe2ff' },
+      { id: 'homam', name: '', ra: 22.6910, dec: 10.8310, mag: 3.41, color: '#cfe2ff' },
+      { id: 'tiaki', name: '', ra: 22.7111, dec: -46.8850, mag: 2.07, color: '#ffbe86' },
+      { id: 'matar', name: '', ra: 22.7167, dec: 30.2210, mag: 2.93, color: '#ffd9a8' },
+      { id: 'beta_oct', name: '', ra: 22.7677, dec: -81.3820, mag: 4.13, color: '#eef4ff' },
+      { id: 'lambda_peg', name: '', ra: 22.7755, dec: 23.5660, mag: 3.97, color: '#ffd9a8' },
+      { id: 'eps_gru', name: '', ra: 22.8093, dec: -51.3170, mag: 3.49, color: '#cfe2ff' },
+      { id: 'iota_cep', name: '', ra: 22.8280, dec: 66.2000, mag: 3.50, color: '#ffd9a8' },
+      { id: 'mu_peg', name: '', ra: 22.8334, dec: 24.6020, mag: 3.51, color: '#fff3d6' },
+      { id: 'gamma_psa', name: '', ra: 22.8754, dec: -32.8760, mag: 4.46, color: '#eef4ff' },
+      { id: 'lambda_aqr', name: '', ra: 22.8769, dec: -7.5800, mag: 3.73, color: '#ffbe86' },
+      { id: 'delta_psa', name: '', ra: 22.9325, dec: -32.5400, mag: 4.20, color: '#ffd9a8' },
+      { id: 'fomalhaut', name: 'フォーマルハウト', ra: 22.9609, dec: -29.6220, mag: 1.17, color: '#dceaff' },
+      { id: 'zeta_gru', name: '', ra: 23.0147, dec: -52.7540, mag: 4.11, color: '#fff3d6' },
+      { id: 'scheat', name: 'シェアト', ra: 23.0629, dec: 28.0830, mag: 2.44, color: '#ffbe86' },
+      { id: 'markab', name: 'マルカブ', ra: 23.0793, dec: 15.2050, mag: 2.49, color: '#cfe2ff' },
+      { id: 'gamma_psc', name: '', ra: 23.2861, dec: 3.2820, mag: 3.70, color: '#ffd9a8' },
+      { id: 'gamma_tuc', name: '', ra: 23.2905, dec: -58.2360, mag: 3.99, color: '#fff3d6' },
+      { id: 'gamma_scl', name: '', ra: 23.3137, dec: -32.5320, mag: 4.41, color: '#ffd9a8' },
+      { id: 'kappa_psc', name: '', ra: 23.4489, dec: 1.2560, mag: 4.95, color: '#eef4ff' },
+      { id: 'theta_psc', name: '', ra: 23.4661, dec: 6.3790, mag: 4.27, color: '#ffd9a8' },
+      { id: 'beta_scl', name: '', ra: 23.5495, dec: -37.8180, mag: 4.38, color: '#cfe2ff' },
+      { id: 'errai', name: 'エライ', ra: 23.6558, dec: 77.6320, mag: 3.21, color: '#ffd9a8' },
+      { id: 'iota_psc', name: '', ra: 23.6659, dec: 5.6260, mag: 4.13, color: '#fff3d6' },
+      { id: 'lambda_psc', name: '', ra: 23.7008, dec: 1.7800, mag: 4.49, color: '#eef4ff' },
+      { id: 'omega_psc', name: '', ra: 23.9885, dec: 6.8630, mag: 4.03, color: '#fff3d6' },
+      { id: 'eps_tuc', name: '', ra: 23.9986, dec: -65.5770, mag: 4.49, color: '#cfe2ff' },
+      { id: 'pleiades', name: 'プレアデス星団', ra: 3.7900, dec: 24.1170, mag: 1.60, color: '#cfe2ff' },
+      { id: 'hip_1', name: '', ra: 0.1569, dec: -45.7470, mag: 3.88, color: '#ffd9a8' },
+      { id: 'hip_2', name: '', ra: 0.5257, dec: -62.9580, mag: 4.36, color: '#c7ddff' },
+      { id: 'hip_3', name: '', ra: 0.6147, dec: 33.7190, mag: 4.34, color: '#9db4ff' },
+      { id: 'hip_4', name: '', ra: 0.6426, dec: 29.3120, mag: 4.34, color: '#ffd9a8' },
+      { id: 'hip_5', name: '', ra: 0.7890, dec: 24.2670, mag: 4.08, color: '#ffd9a8' },
+      { id: 'hip_6', name: '', ra: 0.9535, dec: 23.4180, mag: 4.40, color: '#ffd9a8' },
+      { id: 'hip_7', name: '', ra: 1.1397, dec: -55.2460, mag: 3.94, color: '#9db4ff' },
+      { id: 'hip_8', name: '', ra: 1.1583, dec: 47.2420, mag: 4.26, color: '#c7ddff' },
+      { id: 'hip_9', name: '', ra: 1.1909, dec: 21.0350, mag: 4.66, color: '#ffd9a8' },
+      { id: 'hip_10', name: '', ra: 1.1943, dec: 30.0900, mag: 4.51, color: '#ffd9a8' },
+      { id: 'hip_11', name: '', ra: 1.2289, dec: 7.5750, mag: 5.21, color: '#eef4ff' },
+      { id: 'hip_12', name: '', ra: 1.2291, dec: 24.5840, mag: 4.67, color: '#ffd9a8' },
+      { id: 'hip_13', name: '', ra: 1.3245, dec: 27.2640, mag: 4.74, color: '#c7ddff' },
+      { id: 'hip_14', name: '', ra: 1.5209, dec: -49.0730, mag: 3.93, color: '#ffd9a8' },
+      { id: 'hip_15', name: '', ra: 1.6332, dec: 48.6280, mag: 3.59, color: '#ffbe86' },
+      { id: 'hip_16', name: '', ra: 1.7277, dec: 50.6890, mag: 4.01, color: '#c7ddff' },
+      { id: 'hip_17', name: '', ra: 1.9156, dec: -67.6470, mag: 4.68, color: '#ffd9a8' },
+      { id: 'hip_18', name: '', ra: 2.0749, dec: -29.2970, mag: 4.68, color: '#9db4ff' },
+      { id: 'hip_19', name: '', ra: 2.4497, dec: -47.7040, mag: 4.24, color: '#9db4ff' },
+      { id: 'hip_20', name: '', ra: 2.5979, dec: 5.5930, mag: 4.87, color: '#ffd9a8' },
+      { id: 'hip_21', name: '', ra: 2.6235, dec: -52.5430, mag: 5.30, color: '#eef4ff' },
+      { id: 'hip_22', name: '', ra: 2.6598, dec: -68.2670, mag: 4.12, color: '#c7ddff' },
+      { id: 'hip_23', name: '', ra: 2.6777, dec: -54.5500, mag: 5.21, color: '#fff3d6' },
+      { id: 'hip_24', name: '', ra: 2.6778, dec: -39.8550, mag: 4.11, color: '#ffd9a8' },
+      { id: 'hip_25', name: '', ra: 2.7354, dec: -13.8590, mag: 4.24, color: '#9db4ff' },
+      { id: 'hip_26', name: '', ra: 2.7367, dec: 49.2280, mag: 4.10, color: '#fff3d6' },
+      { id: 'hip_27', name: '', ra: 2.7517, dec: -18.5730, mag: 4.47, color: '#fff3d6' },
+      { id: 'hip_28', name: '', ra: 2.9043, dec: 52.7630, mag: 3.93, color: '#fff3d6' },
+      { id: 'hip_29', name: '', ra: 2.9405, dec: -8.8980, mag: 3.89, color: '#ffd9a8' },
+      { id: 'hip_30', name: '', ra: 2.9793, dec: 39.6630, mag: 4.68, color: '#c7ddff' },
+      { id: 'hip_31', name: '', ra: 2.9944, dec: 41.0330, mag: 5.89, color: '#ffbe86' },
+      { id: 'hip_32', name: '', ra: 3.0399, dec: -23.6250, mag: 4.08, color: '#eef4ff' },
+      { id: 'hip_33', name: '', ra: 3.0602, dec: -59.7380, mag: 5.12, color: '#eef4ff' },
+      { id: 'hip_34', name: '', ra: 3.1511, dec: 49.6130, mag: 4.05, color: '#fff3d6' },
+      { id: 'hip_35', name: '', ra: 3.1583, dec: 44.8580, mag: 3.79, color: '#ffd9a8' },
+      { id: 'hip_36', name: '', ra: 3.1881, dec: 39.6120, mag: 4.61, color: '#ffd9a8' },
+      { id: 'hip_37', name: '', ra: 3.3321, dec: -43.0700, mag: 4.26, color: '#fff3d6' },
+      { id: 'hip_38', name: '', ra: 3.4528, dec: 9.7330, mag: 3.73, color: '#c7ddff' },
+      { id: 'hip_39', name: '', ra: 3.5489, dec: -9.4580, mag: 3.72, color: '#ffd9a8' },
+      { id: 'hip_40', name: '', ra: 3.5631, dec: -21.6330, mag: 4.26, color: '#9db4ff' },
+      { id: 'hip_41', name: '', ra: 3.6081, dec: 48.1930, mag: 4.32, color: '#c7ddff' },
+      { id: 'hip_42', name: '', ra: 3.6145, dec: 0.4020, mag: 4.29, color: '#fff3d6' },
+      { id: 'hip_43', name: '', ra: 3.6183, dec: -40.2750, mag: 4.57, color: '#ffd9a8' },
+      { id: 'hip_44', name: '', ra: 3.7387, dec: 32.2880, mag: 3.84, color: '#c7ddff' },
+      { id: 'hip_45', name: '', ra: 3.7532, dec: 42.5780, mag: 3.77, color: '#fff3d6' },
+      { id: 'hip_46', name: '', ra: 3.7691, dec: -12.1020, mag: 4.43, color: '#ff9e75' },
+      { id: 'hip_47', name: '', ra: 3.7808, dec: -23.2500, mag: 4.22, color: '#fff3d6' },
+      { id: 'hip_48', name: '', ra: 3.8243, dec: -36.2000, mag: 4.17, color: '#ffd9a8' },
+      { id: 'hip_49', name: '', ra: 3.8253, dec: 65.5260, mag: 4.39, color: '#ff9e75' },
+      { id: 'hip_50', name: '', ra: 3.8393, dec: 71.3320, mag: 4.59, color: '#c7ddff' },
+      { id: 'hip_51', name: '', ra: 3.9791, dec: -61.4000, mag: 4.56, color: '#ffbe86' },
+      { id: 'hip_52', name: '', ra: 3.9827, dec: 35.7910, mag: 3.98, color: '#c7ddff' },
+      { id: 'hip_53', name: '', ra: 4.0526, dec: 5.9890, mag: 3.91, color: '#c7ddff' },
+      { id: 'hip_54', name: '', ra: 4.1097, dec: 50.3510, mag: 4.25, color: '#c7ddff' },
+      { id: 'hip_55', name: '', ra: 4.1443, dec: 47.7120, mag: 3.96, color: '#c7ddff' },
+      { id: 'hip_56', name: '', ra: 4.1977, dec: -6.8380, mag: 4.04, color: '#eef4ff' },
+      { id: 'hip_57', name: '', ra: 4.2483, dec: 48.4090, mag: 4.12, color: '#ffd9a8' },
+      { id: 'hip_58', name: '', ra: 4.2983, dec: -33.7980, mag: 3.55, color: '#9db4ff' },
+      { id: 'hip_59', name: '', ra: 4.4006, dec: -34.0170, mag: 3.97, color: '#ffbe86' },
+      { id: 'hip_60', name: '', ra: 4.5925, dec: -30.5620, mag: 3.81, color: '#ffd9a8' },
+      { id: 'hip_61', name: '', ra: 4.6053, dec: -3.3530, mag: 3.93, color: '#9db4ff' },
+      { id: 'hip_62', name: '', ra: 4.7584, dec: -3.2550, mag: 4.01, color: '#9db4ff' },
+      { id: 'hip_63', name: '', ra: 4.8435, dec: 8.9000, mag: 4.35, color: '#c7ddff' },
+      { id: 'hip_64', name: '', ra: 4.8535, dec: 5.6050, mag: 3.68, color: '#9db4ff' },
+      { id: 'hip_65', name: '', ra: 4.9042, dec: 2.4410, mag: 3.71, color: '#9db4ff' },
+      { id: 'hip_66', name: '', ra: 4.9149, dec: 10.1510, mag: 4.64, color: '#c7ddff' },
+      { id: 'hip_67', name: '', ra: 4.9198, dec: -74.9370, mag: 5.47, color: '#ffbe86' },
+      { id: 'hip_68', name: '', ra: 4.9395, dec: 13.5140, mag: 4.06, color: '#ffd9a8' },
+      { id: 'hip_69', name: '', ra: 4.9548, dec: 53.7520, mag: 4.43, color: '#c7ddff' },
+      { id: 'hip_70', name: '', ra: 4.9758, dec: 1.7140, mag: 4.47, color: '#ffbe86' },
+      { id: 'hip_71', name: '', ra: 5.0761, dec: 15.4040, mag: 4.65, color: '#c7ddff' },
+      { id: 'hip_72', name: '', ra: 5.0919, dec: -57.4730, mag: 4.71, color: '#fff3d6' },
+      { id: 'hip_73', name: '', ra: 5.1617, dec: 15.5970, mag: 4.81, color: '#eef4ff' },
+      { id: 'hip_74', name: '', ra: 5.2205, dec: -12.9410, mag: 4.36, color: '#c7ddff' },
+      { id: 'hip_75', name: '', ra: 5.3263, dec: -13.1770, mag: 4.29, color: '#9db4ff' },
+      { id: 'hip_76', name: '', ra: 5.4079, dec: -2.3970, mag: 3.35, color: '#9db4ff' },
+      { id: 'hip_77', name: '', ra: 5.9017, dec: -63.0900, mag: 4.65, color: '#ffd9a8' },
+      { id: 'hip_78', name: '', ra: 5.9064, dec: 20.2760, mag: 4.39, color: '#fff3d6' },
+      { id: 'hip_79', name: '', ra: 5.9858, dec: -42.8150, mag: 3.96, color: '#ffd9a8' },
+      { id: 'hip_80', name: '', ra: 5.9921, dec: 54.2850, mag: 3.72, color: '#ffd9a8' },
+      { id: 'hip_81', name: '', ra: 6.0397, dec: 9.6470, mag: 4.12, color: '#eef4ff' },
+      { id: 'hip_82', name: '', ra: 6.0653, dec: 20.1390, mag: 4.64, color: '#eef4ff' },
+      { id: 'hip_83', name: '', ra: 6.1026, dec: -14.9350, mag: 4.67, color: '#c7ddff' },
+      { id: 'hip_84', name: '', ra: 6.1262, dec: 14.7680, mag: 4.42, color: '#9db4ff' },
+      { id: 'hip_85', name: '', ra: 6.1990, dec: 14.2090, mag: 4.45, color: '#9db4ff' },
+      { id: 'hip_86', name: '', ra: 6.3141, dec: 69.3200, mag: 4.76, color: '#c7ddff' },
+      { id: 'hip_87', name: '', ra: 6.3271, dec: 59.0110, mag: 4.44, color: '#c7ddff' },
+      { id: 'hip_88', name: '', ra: 6.5484, dec: 7.3330, mag: 4.47, color: '#c7ddff' },
+      { id: 'hip_89', name: '', ra: 6.6829, dec: 9.8960, mag: 4.66, color: '#9db4ff' },
+      { id: 'hip_90', name: '', ra: 6.7977, dec: 2.4120, mag: 4.48, color: '#ffd9a8' },
+      { id: 'hip_91', name: '', ra: 7.0011, dec: 76.9770, mag: 4.55, color: '#ffbe86' },
+      { id: 'hip_92', name: '', ra: 7.0504, dec: -23.8330, mag: 3.02, color: '#c7ddff' },
+      { id: 'hip_93', name: '', ra: 7.0685, dec: 20.5700, mag: 4.01, color: '#ffd9a8' },
+      { id: 'hip_94', name: '', ra: 7.4452, dec: 49.2120, mag: 4.61, color: '#c7ddff' },
+      { id: 'hip_95', name: '', ra: 7.5897, dec: -28.3690, mag: 4.65, color: '#9db4ff' },
+      { id: 'hip_96', name: '', ra: 7.6472, dec: -26.8040, mag: 3.80, color: '#9db4ff' },
+      { id: 'hip_97', name: '', ra: 7.7301, dec: -28.9550, mag: 3.94, color: '#eef4ff' },
+      { id: 'hip_98', name: '', ra: 7.8015, dec: -25.9370, mag: 4.40, color: '#c7ddff' },
+      { id: 'hip_99', name: '', ra: 7.8216, dec: -24.8600, mag: 3.34, color: '#ffbe86' },
+      { id: 'hip_100', name: '', ra: 7.9463, dec: -52.9820, mag: 3.46, color: '#9db4ff' },
+      { id: 'hip_101', name: '', ra: 7.9477, dec: -22.8800, mag: 4.20, color: '#fff3d6' },
+      { id: 'hip_102', name: '', ra: 8.1432, dec: -2.9840, mag: 4.36, color: '#ffd9a8' },
+      { id: 'hip_103', name: '', ra: 9.5255, dec: 63.0620, mag: 3.65, color: '#eef4ff' },
+      { id: 'hip_104', name: '', ra: 9.5704, dec: 36.3980, mag: 4.54, color: '#ffd9a8' },
+      { id: 'hip_105', name: '', ra: 9.8580, dec: -14.8470, mag: 4.11, color: '#ffd9a8' },
+      { id: 'hip_106', name: '', ra: 10.2456, dec: -42.1220, mag: 3.85, color: '#c7ddff' },
+      { id: 'hip_107', name: '', ra: 10.2847, dec: -61.3320, mag: 3.39, color: '#ffbe86' },
+      { id: 'hip_108', name: '', ra: 10.4319, dec: 33.7960, mag: 4.72, color: '#eef4ff' },
+      { id: 'hip_109', name: '', ra: 10.5337, dec: -61.6850, mag: 3.30, color: '#c7ddff' },
+      { id: 'hip_110', name: '', ra: 10.5911, dec: -78.6080, mag: 4.11, color: '#ffbe86' },
+      { id: 'hip_111', name: '', ra: 10.8916, dec: -58.8530, mag: 3.78, color: '#ffd9a8' },
+      { id: 'hip_112', name: '', ra: 10.9453, dec: -37.1380, mag: 4.60, color: '#ffd9a8' },
+      { id: 'hip_113', name: '', ra: 11.1090, dec: -62.4240, mag: 4.62, color: '#ffd9a8' },
+      { id: 'hip_114', name: '', ra: 11.1428, dec: -61.9470, mag: 5.11, color: '#eef4ff' },
+      { id: 'hip_115', name: '', ra: 11.1432, dec: -58.9750, mag: 3.93, color: '#ffbe86' },
+      { id: 'hip_116', name: '', ra: 11.2100, dec: -60.3180, mag: 4.59, color: '#fff3d6' },
+      { id: 'hip_117', name: '', ra: 11.3501, dec: -54.4910, mag: 3.90, color: '#9db4ff' },
+      { id: 'hip_118', name: '', ra: 11.3894, dec: -18.7800, mag: 5.08, color: '#fff3d6' },
+      { id: 'hip_119', name: '', ra: 11.5295, dec: -59.4420, mag: 5.07, color: '#ffd9a8' },
+      { id: 'hip_120', name: '', ra: 11.7643, dec: 6.5290, mag: 4.04, color: '#ffbe86' },
+      { id: 'hip_121', name: '', ra: 11.9336, dec: -17.1510, mag: 5.17, color: '#c7ddff' },
+      { id: 'hip_122', name: '', ra: 12.1402, dec: -24.7290, mag: 4.02, color: '#eef4ff' },
+      { id: 'hip_123', name: '', ra: 12.1942, dec: -52.3680, mag: 3.97, color: '#9db4ff' },
+      { id: 'hip_124', name: '', ra: 12.4673, dec: -50.2310, mag: 3.91, color: '#9db4ff' },
+      { id: 'hip_125', name: '', ra: 13.1659, dec: -5.5390, mag: 4.38, color: '#c7ddff' },
+      { id: 'hip_126', name: '', ra: 13.7877, dec: 17.4570, mag: 4.50, color: '#fff3d6' },
+      { id: 'hip_127', name: '', ra: 14.2244, dec: 51.7880, mag: 5.50, color: '#eef4ff' },
+      { id: 'hip_128', name: '', ra: 14.2731, dec: 46.0880, mag: 4.18, color: '#c7ddff' },
+      { id: 'hip_129', name: '', ra: 14.4199, dec: 51.8510, mag: 4.04, color: '#fff3d6' },
+      { id: 'hip_130', name: '', ra: 14.8381, dec: -27.9600, mag: 4.42, color: '#ffbe86' },
+      { id: 'hip_131', name: '', ra: 15.3089, dec: -47.8750, mag: 4.27, color: '#c7ddff' },
+      { id: 'hip_132', name: '', ra: 15.3635, dec: -36.2610, mag: 3.57, color: '#ffbe86' },
+      { id: 'hip_133', name: '', ra: 15.6171, dec: -28.1350, mag: 3.60, color: '#ffbe86' },
+      { id: 'hip_134', name: '', ra: 15.6443, dec: -29.7780, mag: 3.66, color: '#9db4ff' },
+      { id: 'hip_135', name: '', ra: 15.6628, dec: -34.4120, mag: 4.66, color: '#ffd9a8' },
+      { id: 'hip_136', name: '', ra: 15.8493, dec: -33.6270, mag: 3.97, color: '#c7ddff' },
+      { id: 'hip_137', name: '', ra: 15.8779, dec: 42.4520, mag: 4.60, color: '#fff3d6' },
+      { id: 'hip_138', name: '', ra: 16.0241, dec: 29.8510, mag: 4.98, color: '#c7ddff' },
+      { id: 'hip_139', name: '', ra: 16.0536, dec: -49.2300, mag: 4.65, color: '#ffd9a8' },
+      { id: 'hip_140', name: '', ra: 16.1082, dec: -45.1730, mag: 4.73, color: '#eef4ff' },
+      { id: 'hip_141', name: '', ra: 16.1099, dec: -36.8020, mag: 4.22, color: '#9db4ff' },
+      { id: 'hip_142', name: '', ra: 16.3290, dec: 46.3130, mag: 3.91, color: '#9db4ff' },
+      { id: 'hip_143', name: '', ra: 16.4017, dec: -20.0370, mag: 4.48, color: '#ffd9a8' },
+      { id: 'hip_144', name: '', ra: 16.4264, dec: -23.4470, mag: 4.57, color: '#eef4ff' },
+      { id: 'hip_145', name: '', ra: 16.4504, dec: -18.4560, mag: 4.22, color: '#eef4ff' },
+      { id: 'hip_146', name: '', ra: 16.5190, dec: -16.6130, mag: 4.29, color: '#ffd9a8' },
+      { id: 'hip_147', name: '', ra: 16.9931, dec: -53.1600, mag: 4.06, color: '#ffbe86' },
+      { id: 'hip_148', name: '', ra: 17.3668, dec: -25.0000, mag: 3.27, color: '#9db4ff' },
+      { id: 'hip_149', name: '', ra: 17.4559, dec: -29.8670, mag: 4.28, color: '#fff3d6' },
+      { id: 'hip_150', name: '', ra: 17.7622, dec: -64.7240, mag: 3.61, color: '#ffd9a8' },
+      { id: 'hip_151', name: '', ra: 17.7982, dec: 2.7070, mag: 3.75, color: '#c7ddff' },
+      { id: 'hip_152', name: '', ra: 18.0513, dec: -8.1800, mag: 4.77, color: '#fff3d6' },
+      { id: 'hip_153', name: '', ra: 18.1430, dec: -63.6690, mag: 4.33, color: '#eef4ff' },
+      { id: 'hip_154', name: '', ra: 18.2294, dec: -21.0590, mag: 3.84, color: '#eef4ff' },
+      { id: 'hip_155', name: '', ra: 18.2938, dec: -36.7620, mag: 3.10, color: '#ffbe86' },
+      { id: 'hip_156', name: '', ra: 18.3871, dec: -61.4940, mag: 4.35, color: '#ffbe86' },
+      { id: 'hip_157', name: '', ra: 18.4866, dec: -14.5660, mag: 4.67, color: '#c7ddff' },
+      { id: 'hip_158', name: '', ra: 18.7173, dec: -71.4280, mag: 4.01, color: '#ffd9a8' },
+      { id: 'hip_159', name: '', ra: 18.7397, dec: 39.6130, mag: 4.59, color: '#eef4ff' },
+      { id: 'hip_160', name: '', ra: 18.8264, dec: -43.4340, mag: 5.60, color: '#c7ddff' },
+      { id: 'hip_161', name: '', ra: 18.8703, dec: -62.1880, mag: 4.22, color: '#9db4ff' },
+      { id: 'hip_162', name: '', ra: 18.9028, dec: -22.7450, mag: 4.86, color: '#ffbe86' },
+      { id: 'hip_163', name: '', ra: 18.9622, dec: -21.1070, mag: 3.52, color: '#ffd9a8' },
+      { id: 'hip_164', name: '', ra: 19.0519, dec: -42.0950, mag: 4.74, color: '#c7ddff' },
+      { id: 'hip_165', name: '', ra: 19.0781, dec: -21.7410, mag: 3.76, color: '#ffd9a8' },
+      { id: 'hip_166', name: '', ra: 19.1391, dec: -40.4970, mag: 4.57, color: '#ffd9a8' },
+      { id: 'hip_167', name: '', ra: 19.1627, dec: -21.0240, mag: 2.88, color: '#eef4ff' },
+      { id: 'hip_168', name: '', ra: 19.2590, dec: -25.2570, mag: 4.86, color: '#fff3d6' },
+      { id: 'hip_169', name: '', ra: 19.2703, dec: 21.3900, mag: 4.76, color: '#c7ddff' },
+      { id: 'hip_170', name: '', ra: 19.2939, dec: -18.9530, mag: 4.88, color: '#ffd9a8' },
+      { id: 'hip_171', name: '', ra: 19.3612, dec: -17.8470, mag: 3.92, color: '#eef4ff' },
+      { id: 'hip_172', name: '', ra: 19.3621, dec: -15.9550, mag: 4.52, color: '#c7ddff' },
+      { id: 'hip_173', name: '', ra: 19.3773, dec: -44.4590, mag: 3.96, color: '#c7ddff' },
+      { id: 'hip_174', name: '', ra: 19.3981, dec: -40.6160, mag: 3.96, color: '#9db4ff' },
+      { id: 'hip_175', name: '', ra: 19.4213, dec: -24.5090, mag: 5.02, color: '#eef4ff' },
+      { id: 'hip_176', name: '', ra: 19.6118, dec: -24.8840, mag: 4.59, color: '#c7ddff' },
+      { id: 'hip_177', name: '', ra: 19.8910, dec: 24.0800, mag: 4.57, color: '#c7ddff' },
+      { id: 'hip_178', name: '', ra: 19.9210, dec: -41.8680, mag: 4.12, color: '#ffd9a8' },
+      { id: 'hip_179', name: '', ra: 19.9307, dec: -26.2990, mag: 4.70, color: '#fff3d6' },
+      { id: 'hip_180', name: '', ra: 19.9956, dec: -35.2760, mag: 4.37, color: '#9db4ff' },
+      { id: 'hip_181', name: '', ra: 20.0099, dec: -72.9100, mag: 3.97, color: '#c7ddff' },
+      { id: 'hip_182', name: '', ra: 20.0183, dec: 27.7540, mag: 4.66, color: '#eef4ff' },
+      { id: 'hip_183', name: '', ra: 20.4810, dec: -17.8140, mag: 4.77, color: '#eef4ff' },
+      { id: 'hip_184', name: '', ra: 20.4930, dec: 62.9940, mag: 4.21, color: '#eef4ff' },
+      { id: 'hip_185', name: '', ra: 20.7340, dec: -51.9210, mag: 4.51, color: '#eef4ff' },
+      { id: 'hip_186', name: '', ra: 20.7548, dec: 61.8390, mag: 3.41, color: '#ffd9a8' },
+      { id: 'hip_187', name: '', ra: 20.8081, dec: -43.9890, mag: 5.11, color: '#eef4ff' },
+      { id: 'hip_188', name: '', ra: 20.8775, dec: -8.9830, mag: 4.73, color: '#eef4ff' },
+      { id: 'hip_189', name: '', ra: 21.4407, dec: -65.3660, mag: 4.21, color: '#fff3d6' },
+      { id: 'hip_190', name: '', ra: 21.7251, dec: 58.7800, mag: 4.23, color: '#ff9e75' },
+      { id: 'hip_191', name: '', ra: 21.7491, dec: -33.0260, mag: 4.35, color: '#c7ddff' },
+      { id: 'hip_192', name: '', ra: 21.7956, dec: -30.8980, mag: 5.02, color: '#c7ddff' },
+      { id: 'hip_193', name: '', ra: 21.9653, dec: -54.9930, mag: 4.40, color: '#eef4ff' },
+      { id: 'hip_194', name: '', ra: 22.1019, dec: -39.5430, mag: 4.47, color: '#ffbe86' },
+      { id: 'hip_195', name: '', ra: 22.1397, dec: -32.9890, mag: 4.50, color: '#c7ddff' },
+      { id: 'hip_196', name: '', ra: 22.2313, dec: 39.7150, mag: 4.50, color: '#ffbe86' },
+      { id: 'hip_197', name: '', ra: 22.2506, dec: 57.0440, mag: 4.18, color: '#eef4ff' },
+      { id: 'hip_198', name: '', ra: 22.2603, dec: -41.3470, mag: 4.79, color: '#fff3d6' },
+      { id: 'hip_199', name: '', ra: 22.2661, dec: 37.7490, mag: 4.14, color: '#ffbe86' },
+      { id: 'hip_200', name: '', ra: 22.2806, dec: -7.7830, mag: 4.17, color: '#ffd9a8' },
+      { id: 'hip_201', name: '', ra: 22.3504, dec: 46.5370, mag: 4.55, color: '#c7ddff' },
+      { id: 'hip_202', name: '', ra: 22.4086, dec: 49.4760, mag: 4.55, color: '#c7ddff' },
+      { id: 'hip_203', name: '', ra: 22.4862, dec: 58.4150, mag: 4.07, color: '#fff3d6' },
+      { id: 'hip_204', name: '', ra: 22.4959, dec: -43.7490, mag: 4.12, color: '#ffbe86' },
+      { id: 'hip_205', name: '', ra: 22.5081, dec: 43.1230, mag: 4.52, color: '#c7ddff' },
+      { id: 'hip_206', name: '', ra: 22.6753, dec: 44.2760, mag: 4.50, color: '#ffbe86' },
+      { id: 'hip_207', name: '', ra: 22.7782, dec: 12.1730, mag: 4.20, color: '#fff3d6' },
+      { id: 'hip_208', name: '', ra: 23.0320, dec: 42.3260, mag: 3.62, color: '#c7ddff' },
+      { id: 'hip_209', name: '', ra: 23.0646, dec: 3.8200, mag: 4.48, color: '#9db4ff' },
+      { id: 'hip_210', name: '', ra: 23.1575, dec: -21.1720, mag: 3.68, color: '#ffbe86' },
+      { id: 'hip_211', name: '', ra: 23.2984, dec: -9.1820, mag: 4.41, color: '#9db4ff' },
+      { id: 'hip_212', name: '', ra: 23.3391, dec: 5.3810, mag: 5.05, color: '#ffbe86' },
+      { id: 'hip_213', name: '', ra: 23.3829, dec: -20.1010, mag: 3.96, color: '#ffd9a8' },
+      { id: 'hip_214', name: '', ra: 23.6261, dec: 46.4580, mag: 3.81, color: '#ffd9a8' },
+      { id: 'hip_215', name: '', ra: 23.6356, dec: 43.2680, mag: 4.29, color: '#c7ddff' },
+      { id: 'hip_216', name: '', ra: 23.6735, dec: 44.3340, mag: 4.15, color: '#c7ddff' },
+      { id: 'hip_217', name: '', ra: 23.6961, dec: -17.8170, mag: 4.82, color: '#ffd9a8' },
+      { id: 'hip_218', name: '', ra: 23.7673, dec: 46.4200, mag: 4.97, color: '#ffd9a8' },
+      { id: 'hip_219', name: '', ra: 23.7732, dec: 3.4870, mag: 4.95, color: '#ff9e75' },
+      { id: 'hip_220', name: '', ra: 23.8154, dec: -28.1300, mag: 4.59, color: '#c7ddff' }
+    ];
+
+    const STAR_MAP = Object.fromEntries(STARS.map(s => [s.id, s]));
+
+    // 星座定義（夏の大三角と白鳥座は別グループとして管理し、アルタイル隠蔽時のデネブ-ベガ接続を防止）
+    const CONSTELLATIONS = [
+      {
+        name: 'アンドロメダ座',
+        lines: [
+          ['almach', 'mirach'], ['mirach', 'delta_and'], ['delta_and', 'alpheratz'], ['hip_6', 'hip_5'],
+          ['hip_5', 'hip_4'], ['hip_4', 'delta_and'], ['delta_and', 'hip_3'], ['hip_3', 'hip_215'],
+          ['hip_215', 'hip_208'], ['hip_215', 'hip_216'], ['hip_216', 'hip_214'], ['mirach', 'mu_and'],
+          ['mu_and', 'nu_and'], ['nu_and', 'hip_8'], ['hip_8', 'hip_15'], ['hip_216', 'hip_218']
+        ],
+        labelAt: 'mirach'
+      },
+      {
+        name: 'ポンプ座',
+        lines: [
+          ['eps_ant', 'alpha_ant'], ['alpha_ant', 'hip_112']
+        ],
+        labelAt: 'alpha_ant'
+      },
+      {
+        name: 'ふうちょう座',
+        lines: [
+          ['alpha_aps', 'delta1_aps'], ['delta1_aps', 'beta_aps'], ['beta_aps', 'gamma_aps']
+        ],
+        labelAt: 'alpha_aps'
+      },
+      {
+        name: 'みずがめ座',
+        lines: [
+          ['eps_aqr', 'hip_188'], ['hip_188', 'sadalsuud'], ['sadalsuud', 'sadalmelik'], ['sadalmelik', 'sadachbia'],
+          ['sadachbia', 'zeta_aqr'], ['zeta_aqr', 'eta_aqr'], ['eta_aqr', 'lambda_aqr'], ['lambda_aqr', 'hip_211'],
+          ['hip_211', 'hip_210'], ['sadalsuud', 'iota_aqr'], ['sadalmelik', 'hip_200'], ['zeta_aqr', 'pi_aqr'],
+          ['hip_213', 'hip_211'], ['hip_211', 'hip_217']
+        ],
+        labelAt: 'sadalmelik'
+      },
+      {
+        name: 'わし座',
+        lines: [
+          ['tarazed', 'st_altair'], ['st_altair', 'alshain'], ['alshain', 'theta_aql'], ['theta_aql', 'eta_aql'],
+          ['eta_aql', 'delta_aql'], ['delta_aql', 'deneb_okab'], ['deneb_okab', 'st_altair'], ['st_altair', 'delta_aql'],
+          ['delta_aql', 'lambda_aql']
+        ],
+        labelAt: 'st_altair'
+      },
+      {
+        name: 'さいだん座',
+        lines: [
+          ['gamma_ara', 'delta_ara'], ['delta_ara', 'eta_ara'], ['eta_ara', 'zeta_ara'], ['zeta_ara', 'hip_147'],
+          ['hip_147', 'alpha_ara'], ['alpha_ara', 'beta_ara']
+        ],
+        labelAt: 'beta_ara'
+      },
+      {
+        name: 'おひつじ座',
+        lines: [
+          ['c41_ari', 'hamal'], ['hamal', 'sheratan'], ['sheratan', 'mesarthim']
+        ],
+        labelAt: 'hamal'
+      },
+      {
+        name: 'ぎょしゃ座',
+        lines: [
+          ['menkalinan', 'capella'], ['capella', 'eta_aur'], ['eta_aur', 'hassaleh'], ['hassaleh', 'elnath'],
+          ['elnath', 'mahasim'], ['mahasim', 'menkalinan'], ['menkalinan', 'hip_80'], ['hip_80', 'capella'],
+          ['capella', 'eps_aur'], ['eps_aur', 'zeta_aur']
+        ],
+        labelAt: 'capella'
+      },
+      {
+        name: 'うしかい座',
+        lines: [
+          ['hip_126', 'muphrid'], ['muphrid', 'arcturus'], ['arcturus', 'rho_boo'], ['rho_boo', 'seginus'],
+          ['seginus', 'nekkar'], ['nekkar', 'delta_boo'], ['delta_boo', 'izar'], ['izar', 'arcturus'],
+          ['arcturus', 'zeta_boo'], ['seginus', 'hip_128'], ['hip_128', 'hip_127'], ['hip_127', 'hip_129'],
+          ['hip_129', 'hip_128']
+        ],
+        labelAt: 'arcturus'
+      },
+      {
+        name: 'ちょうこくぐ座',
+        lines: [
+          ['delta_cae', 'alpha_cae'], ['alpha_cae', 'beta_cae'], ['beta_cae', 'gamma1_cae']
+        ],
+        labelAt: 'alpha_cae'
+      },
+      {
+        name: 'きりん座',
+        lines: [
+          ['hip_69', 'beta_cam'], ['beta_cam', 'alpha_cam'], ['alpha_cam', 'hip_50'], ['hip_50', 'hip_49'],
+          ['hip_49', 'cs_cam'], ['alpha_cam', 'hip_86'], ['hip_86', 'hip_91']
+        ],
+        labelAt: 'beta_cam'
+      },
+      {
+        name: 'かに座',
+        lines: [
+          ['acubens', 'asellus_a'], ['asellus_a', 'asellus_b'], ['asellus_b', 'iota_cnc'], ['asellus_a', 'altarf']
+        ],
+        labelAt: 'asellus_a'
+      },
+      {
+        name: 'りょうけん座',
+        lines: [
+          ['cor_caroli', 'chara']
+        ],
+        labelAt: 'cor_caroli'
+      },
+      {
+        name: 'おおいぬ座',
+        lines: [
+          ['mirzam', 'sirius'], ['sirius', 'hip_92'], ['hip_92', 'wezen'], ['wezen', 'sigma_cma'],
+          ['sigma_cma', 'adhara'], ['adhara', 'furud'], ['aludra', 'wezen'], ['sirius', 'iota_cma'],
+          ['iota_cma', 'muliphein'], ['muliphein', 'theta_cma'], ['theta_cma', 'iota_cma']
+        ],
+        labelAt: 'sirius'
+      },
+      {
+        name: 'こいぬ座',
+        lines: [
+          ['procyon', 'gomeisa']
+        ],
+        labelAt: 'procyon'
+      },
+      {
+        name: 'やぎ座',
+        lines: [
+          ['algedi', 'dabih'], ['dabih', 'hip_183'], ['hip_183', 'psi_cap'], ['psi_cap', 'omega_cap'],
+          ['omega_cap', 'zeta_cap'], ['zeta_cap', 'deneb_algedi'], ['deneb_algedi', 'nashira'], ['nashira', 'iota_cap'],
+          ['iota_cap', 'theta_cap'], ['theta_cap', 'algedi']
+        ],
+        labelAt: 'deneb_algedi'
+      },
+      {
+        name: 'りゅうこつ座',
+        lines: [
+          ['nu_pup', 'canopus'], ['canopus', 'miaplacidus'], ['miaplacidus', 'omega_car'], ['omega_car', 'theta_car'],
+          ['theta_car', 'hip_109'], ['hip_109', 'hip_107'], ['hip_107', 'aspidiske'], ['aspidiske', 'avior'],
+          ['avior', 'hip_100'], ['hip_100', 'regor'], ['regor', 'alsephina'], ['alsephina', 'aspidiske'],
+          ['theta_car', 'hip_113'], ['hip_113', 'hip_114'], ['hip_114', 'hip_116'], ['hip_116', 'hip_115'],
+          ['hip_115', 'hip_111'], ['hip_111', 'hip_109']
+        ],
+        labelAt: 'canopus'
+      },
+      {
+        name: 'カシオペヤ座',
+        lines: [
+          ['segin', 'ruchbah'], ['ruchbah', 'gamma_cas'], ['gamma_cas', 'schedar'], ['schedar', 'caph']
+        ],
+        labelAt: 'gamma_cas'
+      },
+      {
+        name: 'ケンタウルス座',
+        lines: [
+          ['hip_117', 'delta_cen'], ['delta_cen', 'hip_124'], ['hip_124', 'gamma_cen'], ['gamma_cen', 'eps_cen'],
+          ['eps_cen', 'zeta_cen'], ['zeta_cen', 'mu_cen'], ['mu_cen', 'nu_cen'], ['nu_cen', 'menkent'],
+          ['menkent', 'eta_cen'], ['eta_cen', 'kappa_cen'], ['nu_cen', 'iota_cen'], ['rigil_kentaurus', 'eps_cen'],
+          ['eps_cen', 'hadar'], ['hip_124', 'hip_123'], ['hip_123', 'hip_119']
+        ],
+        labelAt: 'hadar'
+      },
+      {
+        name: 'ケフェウス座',
+        lines: [
+          ['hip_184', 'hip_186'], ['hip_186', 'alderamin'], ['alderamin', 'hip_190'], ['hip_190', 'hip_197'],
+          ['hip_197', 'zeta_cep'], ['zeta_cep', 'hip_203'], ['hip_203', 'iota_cep'], ['iota_cep', 'errai'],
+          ['errai', 'alfirk'], ['alfirk', 'alderamin'], ['alfirk', 'iota_cep']
+        ],
+        labelAt: 'alderamin'
+      },
+      {
+        name: 'くじら座',
+        lines: [
+          ['gamma_cet', 'hip_20'], ['hip_20', 'xi2_cet'], ['xi2_cet', 'mu_cet'], ['mu_cet', 'lambda_cet'],
+          ['lambda_cet', 'menkar'], ['menkar', 'gamma_cet'], ['gamma_cet', 'delta_cet'], ['delta_cet', 'mira'],
+          ['mira', 'zeta_cet'], ['zeta_cet', 'tau_cet'], ['tau_cet', 'deneb_kaitos'], ['deneb_kaitos', 'iota_cet'],
+          ['iota_cet', 'eta_cet'], ['eta_cet', 'theta_cet'], ['theta_cet', 'zeta_cet']
+        ],
+        labelAt: 'deneb_kaitos'
+      },
+      {
+        name: 'カメレオン座',
+        lines: [
+          ['alpha_cha', 'hip_110'], ['hip_110', 'delta2_cha'], ['delta2_cha', 'beta_cha'], ['beta_cha', 'eps_cha'],
+          ['eps_cha', 'hip_110']
+        ],
+        labelAt: 'alpha_cha'
+      },
+      {
+        name: 'コンパス座',
+        lines: [
+          ['beta_cir', 'alpha_cir'], ['alpha_cir', 'gamma_cir']
+        ],
+        labelAt: 'alpha_cir'
+      },
+      {
+        name: 'はと座',
+        lines: [
+          ['delta_col', 'wazn'], ['wazn', 'phact'], ['phact', 'eps_col'], ['wazn', 'hip_79']
+        ],
+        labelAt: 'phact'
+      },
+      {
+        name: 'かみのけ座',
+        lines: [
+          ['diadem', 'beta_com'], ['beta_com', 'gamma_com']
+        ],
+        labelAt: 'beta_com'
+      },
+      {
+        name: 'みなみのかんむり座',
+        lines: [
+          ['eps_cra', 'gamma_cra'], ['gamma_cra', 'alpha_cra'], ['alpha_cra', 'beta_cra'], ['beta_cra', 'hip_166'],
+          ['hip_166', 'hip_164'], ['hip_164', 'hip_160'], ['hip_160', 'theta_cra']
+        ],
+        labelAt: 'alpha_cra'
+      },
+      {
+        name: 'かんむり座',
+        lines: [
+          ['theta_crb', 'nusakan'], ['nusakan', 'alphecca'], ['alphecca', 'gamma_crb'], ['gamma_crb', 'delta_crb'],
+          ['delta_crb', 'eps_crb'], ['eps_crb', 'hip_138']
+        ],
+        labelAt: 'alphecca'
+      },
+      {
+        name: 'からす座',
+        lines: [
+          ['hip_122', 'minkar'], ['minkar', 'gienah_crv'], ['gienah_crv', 'algorab'], ['algorab', 'kraz'],
+          ['kraz', 'minkar']
+        ],
+        labelAt: 'gienah_crv'
+      },
+      {
+        name: 'コップ座',
+        lines: [
+          ['theta_crt', 'eps_crt'], ['eps_crt', 'delta_crt'], ['delta_crt', 'alpha_crt'], ['alpha_crt', 'beta_crt'],
+          ['beta_crt', 'hip_118'], ['hip_118', 'gamma_crt'], ['gamma_crt', 'zeta_crt'], ['zeta_crt', 'hip_121'],
+          ['delta_crt', 'gamma_crt']
+        ],
+        labelAt: 'delta_crt'
+      },
+      {
+        name: 'みなみじゅうじ座',
+        lines: [
+          ['mimosa', 'imai'], ['acrux', 'gacrux']
+        ],
+        labelAt: 'acrux'
+      },
+      {
+        name: 'はくちょう座',
+        lines: [
+          ['cyg_zeta', 'cyg_gienah'], ['cyg_gienah', 'cyg_sadr'], ['cyg_sadr', 'cyg_delta'], ['cyg_delta', 'cyg_iota'],
+          ['cyg_iota', 'cyg_kappa'], ['cyg_deneb', 'cyg_sadr'], ['cyg_sadr', 'cyg_eta'], ['cyg_eta', 'cyg_albireo']
+        ],
+        labelAt: 'cyg_sadr'
+      },
+      {
+        name: 'いるか座',
+        lines: [
+          ['eps_del', 'rotanev'], ['rotanev', 'sualocin'], ['sualocin', 'gamma_del'], ['gamma_del', 'delta_del'],
+          ['delta_del', 'rotanev']
+        ],
+        labelAt: 'rotanev'
+      },
+      {
+        name: 'かじき座',
+        lines: [
+          ['gamma_dor', 'alpha_dor'], ['alpha_dor', 'beta_dor'], ['beta_dor', 'delta_dor'], ['delta_dor', 'hip_77'],
+          ['hip_77', 'beta_dor'], ['beta_dor', 'hip_72'], ['hip_72', 'alpha_dor']
+        ],
+        labelAt: 'alpha_dor'
+      },
+      {
+        name: 'りゅう座',
+        lines: [
+          ['xi_dra', 'eltanin'], ['eltanin', 'rastaban'], ['rastaban', 'kuma'], ['kuma', 'xi_dra'],
+          ['xi_dra', 'altais'], ['altais', 'phi_dra'], ['phi_dra', 'zeta_dra'], ['zeta_dra', 'eta_dra'],
+          ['eta_dra', 'theta_dra'], ['theta_dra', 'iota_dra'], ['iota_dra', 'thuban'], ['thuban', 'kappa_dra'],
+          ['kappa_dra', 'giausar'], ['phi_dra', 'chi_dra'], ['altais', 'eps_dra']
+        ],
+        labelAt: 'eltanin'
+      },
+      {
+        name: 'こうま座',
+        lines: [
+          ['kitalpha', 'delta_equ'], ['delta_equ', 'gamma_equ']
+        ],
+        labelAt: 'kitalpha'
+      },
+      {
+        name: 'エリダヌス座',
+        lines: [
+          ['cursa', 'hip_62'], ['hip_62', 'hip_61'], ['hip_61', 'hip_56'], ['hip_56', 'zaurak'],
+          ['zaurak', 'hip_46'], ['hip_46', 'rana'], ['rana', 'hip_39'], ['hip_39', 'hip_29'],
+          ['hip_29', 'hip_25'], ['hip_25', 'hip_27'], ['hip_27', 'hip_32'], ['hip_32', 'tau4_eri'],
+          ['tau4_eri', 'hip_40'], ['hip_40', 'hip_47'], ['hip_47', 'hip_60'], ['hip_60', 'hip_59'],
+          ['hip_59', 'hip_58'], ['hip_58', 'hip_48'], ['hip_48', 'hip_43'], ['hip_43', 'hip_37'],
+          ['hip_37', 'acamar'], ['acamar', 'hip_24'], ['hip_24', 'hip_19'], ['hip_19', 'phi_eri'],
+          ['phi_eri', 'chi_eri'], ['chi_eri', 'achernar']
+        ],
+        labelAt: 'achernar'
+      },
+      {
+        name: 'ろ座',
+        lines: [
+          ['alpha_for', 'beta_for'], ['beta_for', 'hip_18']
+        ],
+        labelAt: 'alpha_for'
+      },
+      {
+        name: 'ふたご座',
+        lines: [
+          ['propus', 'tejat'], ['tejat', 'mebsuta'], ['mebsuta', 'tau_gem'], ['tau_gem', 'castor'],
+          ['castor', 'pollux'], ['pollux', 'ups_gem'], ['ups_gem', 'wasat'], ['wasat', 'hip_93'],
+          ['hip_93', 'alhena'], ['alhena', 'xi_gem'], ['wasat', 'lambda_gem']
+        ],
+        labelAt: 'pollux'
+      },
+      {
+        name: 'つる座',
+        lines: [
+          ['zeta_gru', 'eps_gru'], ['eps_gru', 'tiaki'], ['tiaki', 'hip_204'], ['hip_204', 'alnair'],
+          ['alnair', 'tiaki'], ['delta1_gru', 'hip_198'], ['hip_198', 'hip_194'], ['hip_194', 'gamma_gru']
+        ],
+        labelAt: 'alnair'
+      },
+      {
+        name: 'ヘルクレス座',
+        lines: [
+          ['gamma_her', 'kornephoros'], ['kornephoros', 'zeta_her'], ['zeta_her', 'eta_her'], ['eta_her', 'sigma_her'],
+          ['sigma_her', 'hip_142'], ['hip_142', 'phi_her'], ['phi_her', 'hip_137'], ['zeta_her', 'eps_her'],
+          ['eta_her', 'pi_her'], ['theta_her', 'rho_her'], ['rho_her', 'pi_her'], ['pi_her', 'eps_her'],
+          ['eps_her', 'delta_her'], ['delta_her', 'mu_her'], ['mu_her', 'xi_her'], ['xi_her', 'omicron_her'],
+          ['rasalgethi', 'kornephoros']
+        ],
+        labelAt: 'kornephoros'
+      },
+      {
+        name: 'とけい座',
+        lines: [
+          ['alpha_hor', 'iota_hor'], ['iota_hor', 'hip_21'], ['hip_21', 'hip_23'], ['hip_23', 'hip_33'],
+          ['hip_33', 'beta_hor']
+        ],
+        labelAt: 'alpha_hor'
+      },
+      {
+        name: 'うみへび座',
+        lines: [
+          ['eps_hya', 'rho_hya'], ['rho_hya', 'eta_hya'], ['eta_hya', 'sigma_hya'], ['sigma_hya', 'delta_hya'],
+          ['delta_hya', 'eps_hya'], ['eps_hya', 'zeta_hya'], ['zeta_hya', 'theta_hya'], ['theta_hya', 'iota_hya'],
+          ['iota_hya', 'alphard'], ['alphard', 'hip_105'], ['hip_105', 'lambda_hya'], ['lambda_hya', 'mu_hya'],
+          ['mu_hya', 'nu_hya'], ['nu_hya', 'xi_hya'], ['xi_hya', 'beta_hya'], ['beta_hya', 'gamma_hya'],
+          ['gamma_hya', 'pi_hya'], ['pi_hya', 'hip_130']
+        ],
+        labelAt: 'alphard'
+      },
+      {
+        name: 'みずへび座',
+        lines: [
+          ['beta_hyi', 'gamma_hyi'], ['gamma_hyi', 'hip_22'], ['hip_22', 'delta_hyi'], ['delta_hyi', 'hip_17'],
+          ['hip_17', 'alpha_hyi']
+        ],
+        labelAt: 'alpha_hyi'
+      },
+      {
+        name: 'インディアン座',
+        lines: [
+          ['alpha_ind', 'hip_185'], ['hip_185', 'beta_ind'], ['beta_ind', 'hip_193'], ['hip_193', 'theta_ind'],
+          ['theta_ind', 'alpha_ind']
+        ],
+        labelAt: 'alpha_ind'
+      },
+      {
+        name: 'とかげ座',
+        lines: [
+          ['beta_lac', 'alpha_lac'], ['alpha_lac', 'c5_lac'], ['c5_lac', 'hip_201'], ['hip_201', 'hip_205'],
+          ['hip_205', 'hip_206'], ['hip_206', 'c5_lac'], ['c5_lac', 'hip_202'], ['hip_202', 'beta_lac'],
+          ['hip_205', 'hip_196'], ['hip_196', 'hip_199']
+        ],
+        labelAt: 'alpha_lac'
+      },
+      {
+        name: 'しし座',
+        lines: [
+          ['regulus', 'eta_leo'], ['eta_leo', 'algieba'], ['algieba', 'zosma'], ['zosma', 'denebola'],
+          ['denebola', 'chertan'], ['chertan', 'regulus'], ['algieba', 'adhafara'], ['adhafara', 'rasalas'],
+          ['rasalas', 'eps_leo']
+        ],
+        labelAt: 'regulus'
+      },
+      {
+        name: 'こじし座',
+        lines: [
+          ['c21_lmi', 'hip_108'], ['hip_108', 'praecipua'], ['praecipua', 'beta_lmi'], ['beta_lmi', 'c21_lmi'],
+          ['c21_lmi', 'hip_104']
+        ],
+        labelAt: 'praecipua'
+      },
+      {
+        name: 'うさぎ座',
+        lines: [
+          ['hip_83', 'eta_lep'], ['eta_lep', 'zeta_lep'], ['zeta_lep', 'arneb'], ['arneb', 'mu_lep'],
+          ['mu_lep', 'eps_lep'], ['eps_lep', 'nihal'], ['nihal', 'gamma_lep'], ['gamma_lep', 'delta_lep'],
+          ['hip_74', 'mu_lep'], ['mu_lep', 'hip_75']
+        ],
+        labelAt: 'arneb'
+      },
+      {
+        name: 'てんびん座',
+        lines: [
+          ['sigma_lib', 'zubenelgenubi'], ['zubenelgenubi', 'zubeneschamali'], ['zubeneschamali', 'gamma_lib'], ['gamma_lib', 'hip_133'],
+          ['hip_133', 'hip_134'], ['zubenelgenubi', 'gamma_lib']
+        ],
+        labelAt: 'zubeneschamali'
+      },
+      {
+        name: 'おおかみ座',
+        lines: [
+          ['hip_136', 'hip_135'], ['hip_135', 'hip_132'], ['hip_132', 'delta_lup'], ['delta_lup', 'beta_lup'],
+          ['beta_lup', 'alpha_lup'], ['alpha_lup', 'zeta_lup'], ['zeta_lup', 'hip_131'], ['hip_131', 'eps_lup'],
+          ['eps_lup', 'gamma_lup'], ['gamma_lup', 'eta_lup'], ['eta_lup', 'hip_141'], ['delta_lup', 'gamma_lup']
+        ],
+        labelAt: 'alpha_lup'
+      },
+      {
+        name: 'やまねこ座',
+        lines: [
+          ['hip_87', 'c15_lyn'], ['c15_lyn', 'hip_94'], ['hip_94', 'c31_lyn'], ['c31_lyn', 'c10_uma'],
+          ['c10_uma', 'c38_lyn'], ['c38_lyn', 'alpha_lyn']
+        ],
+        labelAt: 'alpha_lyn'
+      },
+      {
+        name: 'こと座',
+        lines: [
+          ['zeta_lyr', 'hip_159'], ['hip_159', 'st_vega'], ['st_vega', 'zeta_lyr'], ['zeta_lyr', 'delta_lyr'],
+          ['delta_lyr', 'sulafat'], ['sulafat', 'sheliak'], ['sheliak', 'zeta_lyr']
+        ],
+        labelAt: 'st_vega'
+      },
+      {
+        name: 'テーブルさん座',
+        lines: [
+          ['alpha_men', 'gamma_men'], ['gamma_men', 'hip_67'], ['hip_67', 'beta_men']
+        ],
+        labelAt: 'alpha_men'
+      },
+      {
+        name: 'けんびきょう座',
+        lines: [
+          ['alpha_mic', 'hip_187'], ['hip_187', 'theta1_mic'], ['theta1_mic', 'eps_mic'], ['eps_mic', 'gamma_mic'],
+          ['gamma_mic', 'alpha_mic']
+        ],
+        labelAt: 'gamma_mic'
+      },
+      {
+        name: 'いっかくじゅう座',
+        lines: [
+          ['alpha_mon', 'hip_102'], ['hip_102', 'delta_mon'], ['delta_mon', 'beta_mon'], ['beta_mon', 'gamma_mon'],
+          ['delta_mon', 'hip_90'], ['hip_90', 'eps_mon'], ['eps_mon', 'hip_88'], ['hip_88', 'hip_89']
+        ],
+        labelAt: 'delta_mon'
+      },
+      {
+        name: 'はえ座',
+        lines: [
+          ['lambda_mus', 'eps_mus'], ['eps_mus', 'alpha_mus'], ['alpha_mus', 'beta_mus'], ['beta_mus', 'delta_mus'],
+          ['delta_mus', 'gamma_mus'], ['gamma_mus', 'alpha_mus']
+        ],
+        labelAt: 'alpha_mus'
+      },
+      {
+        name: 'じょうぎ座',
+        lines: [
+          ['hip_140', 'eps_nor'], ['eps_nor', 'gamma2_nor'], ['gamma2_nor', 'hip_139'], ['hip_139', 'hip_140']
+        ],
+        labelAt: 'gamma2_nor'
+      },
+      {
+        name: 'はちぶんぎ座',
+        lines: [
+          ['delta_oct', 'beta_oct'], ['beta_oct', 'nu_oct'], ['nu_oct', 'delta_oct']
+        ],
+        labelAt: 'nu_oct'
+      },
+      {
+        name: 'へびつかい座',
+        lines: [
+          ['nu_oph', 'hip_151'], ['hip_151', 'beta_oph'], ['beta_oph', 'rasalhague'], ['rasalhague', 'kappa_oph'],
+          ['kappa_oph', 'lambda_oph'], ['lambda_oph', 'delta_oph'], ['delta_oph', 'eps_oph'], ['eps_oph', 'zeta_oph'],
+          ['zeta_oph', 'sabik'], ['kappa_oph', 'zeta_oph'], ['zeta_oph', 'hip_146'], ['hip_146', 'hip_145'],
+          ['hip_145', 'hip_143'], ['hip_143', 'hip_144'], ['beta_oph', 'sabik'], ['sabik', 'hip_148'],
+          ['hip_148', 'hip_149']
+        ],
+        labelAt: 'rasalhague'
+      },
+      {
+        name: 'オリオン座',
+        lines: [
+          ['hip_84', 'hip_78'], ['hip_78', 'hip_82'], ['hip_82', 'hip_85'], ['hip_85', 'hip_81'],
+          ['hip_81', 'betelgeuse'], ['betelgeuse', 'bellatrix'], ['bellatrix', 'hip_66'], ['hip_70', 'hip_65'],
+          ['hip_65', 'hip_64'], ['hip_64', 'pi3_ori'], ['pi3_ori', 'hip_63'], ['hip_63', 'hip_66'],
+          ['hip_66', 'hip_68'], ['hip_68', 'hip_71'], ['hip_71', 'hip_73'], ['rigel', 'hip_76'],
+          ['hip_76', 'mintaka'], ['mintaka', 'bellatrix'], ['bellatrix', 'meissa'], ['meissa', 'betelgeuse'],
+          ['betelgeuse', 'alnitak'], ['alnitak', 'saiph'], ['alnitak', 'alnilam'], ['alnilam', 'mintaka']
+        ],
+        labelAt: 'alnilam'
+      },
+      {
+        name: 'くじゃく座',
+        lines: [
+          ['peacock', 'beta_pav'], ['beta_pav', 'delta_pav'], ['delta_pav', 'hip_161'], ['hip_161', 'hip_156'],
+          ['hip_156', 'hip_153'], ['hip_153', 'hip_150'], ['hip_150', 'hip_158'], ['hip_158', 'hip_181'],
+          ['hip_181', 'beta_pav'], ['beta_pav', 'hip_189']
+        ],
+        labelAt: 'peacock'
+      },
+      {
+        name: 'ペガスス座',
+        lines: [
+          ['pi_peg', 'matar'], ['matar', 'scheat'], ['scheat', 'alpheratz'], ['alpheratz', 'algenib'],
+          ['algenib', 'markab'], ['markab', 'hip_207'], ['hip_207', 'homam'], ['homam', 'baham'],
+          ['baham', 'enif'], ['markab', 'scheat'], ['scheat', 'mu_peg'], ['mu_peg', 'lambda_peg'],
+          ['lambda_peg', 'iota_peg'], ['iota_peg', 'kappa_peg']
+        ],
+        labelAt: 'scheat'
+      },
+      {
+        name: 'ペルセウス座',
+        lines: [
+          ['hip_44', 'zeta_per'], ['zeta_per', 'hip_52'], ['hip_52', 'eps_per'], ['eps_per', 'hip_45'],
+          ['hip_45', 'delta_per'], ['delta_per', 'hip_41'], ['hip_41', 'mirfak'], ['mirfak', 'gamma_per'],
+          ['gamma_per', 'eta_per'], ['eta_per', 'hip_28'], ['hip_28', 'hip_34'], ['hip_34', 'hip_35'],
+          ['hip_35', 'algol'], ['algol', 'hip_36'], ['hip_36', 'rho_per'], ['rho_per', 'hip_30'],
+          ['hip_30', 'hip_31'], ['hip_31', 'algol'], ['hip_54', 'hip_57'], ['hip_57', 'hip_55'],
+          ['hip_55', 'delta_per'], ['hip_34', 'hip_26'], ['hip_26', 'hip_16']
+        ],
+        labelAt: 'mirfak'
+      },
+      {
+        name: 'ほうおう座',
+        lines: [
+          ['ankaa', 'beta_phe'], ['beta_phe', 'gamma_phe'], ['gamma_phe', 'hip_14'], ['hip_14', 'hip_7'],
+          ['hip_7', 'beta_phe'], ['beta_phe', 'hip_1'], ['hip_1', 'ankaa']
+        ],
+        labelAt: 'ankaa'
+      },
+      {
+        name: 'がか座',
+        lines: [
+          ['alpha_pic', 'gamma_pic'], ['gamma_pic', 'beta_pic']
+        ],
+        labelAt: 'alpha_pic'
+      },
+      {
+        name: 'うお座',
+        lines: [
+          ['hip_12', 'hip_10'], ['hip_10', 'hip_13'], ['hip_13', 'hip_12'], ['hip_12', 'hip_9'],
+          ['hip_9', 'alpherg'], ['alpherg', 'omicron_psc'], ['omicron_psc', 'alrescha'], ['alrescha', 'xi_psc'],
+          ['xi_psc', 'nu_psc'], ['nu_psc', 'mu_psc'], ['mu_psc', 'hip_11'], ['hip_11', 'epsilon_psc'],
+          ['epsilon_psc', 'delta_psc'], ['delta_psc', 'omega_psc'], ['omega_psc', 'iota_psc'], ['iota_psc', 'theta_psc'],
+          ['theta_psc', 'hip_212'], ['hip_212', 'gamma_psc'], ['gamma_psc', 'kappa_psc'], ['kappa_psc', 'lambda_psc'],
+          ['lambda_psc', 'hip_219'], ['hip_219', 'iota_psc'], ['gamma_psc', 'hip_209']
+        ],
+        labelAt: 'alrescha'
+      },
+      {
+        name: 'みなみのうお座',
+        lines: [
+          ['eps_psa', 'fomalhaut'], ['fomalhaut', 'delta_psa'], ['delta_psa', 'gamma_psa'], ['gamma_psa', 'beta_psa'],
+          ['beta_psa', 'hip_195'], ['hip_195', 'hip_191'], ['hip_191', 'hip_192'], ['hip_192', 'hip_195'],
+          ['hip_195', 'eps_psa']
+        ],
+        labelAt: 'fomalhaut'
+      },
+      {
+        name: 'とも座',
+        lines: [
+          ['nu_pup', 'pi_pup'], ['pi_pup', 'hip_95'], ['hip_95', 'hip_96'], ['hip_96', 'hip_99'],
+          ['hip_99', 'hip_101'], ['hip_101', 'rho_pup'], ['rho_pup', 'naos'], ['naos', 'regor'],
+          ['hip_99', 'hip_98'], ['hip_98', 'hip_97'], ['hip_97', 'hip_95']
+        ],
+        labelAt: 'naos'
+      },
+      {
+        name: 'らしんばん座',
+        lines: [
+          ['naos', 'beta_pyx'], ['beta_pyx', 'alpha_pyx'], ['alpha_pyx', 'gamma_pyx']
+        ],
+        labelAt: 'alpha_pyx'
+      },
+      {
+        name: 'レチクル座',
+        lines: [
+          ['alpha_ret', 'eps_ret'], ['eps_ret', 'hip_51'], ['hip_51', 'beta_ret'], ['beta_ret', 'alpha_ret']
+        ],
+        labelAt: 'alpha_ret'
+      },
+      {
+        name: 'や座',
+        lines: [
+          ['alpha_sge', 'delta_sge'], ['delta_sge', 'gamma_sge'], ['beta_sge', 'delta_sge']
+        ],
+        labelAt: 'delta_sge'
+      },
+      {
+        name: 'いて座',
+        lines: [
+          ['hip_155', 'kaus_australis'], ['kaus_australis', 'kaus_media'], ['kaus_media', 'kaus_borealis'], ['kaus_borealis', 'hip_154'],
+          ['hip_173', 'hip_174'], ['hip_174', 'ascella'], ['ascella', 'phi_sgr'], ['phi_sgr', 'kaus_borealis'],
+          ['hip_178', 'hip_180'], ['hip_180', 'hip_179'], ['hip_179', 'hip_176'], ['hip_176', 'hip_175'],
+          ['hip_175', 'hip_168'], ['hip_168', 'nunki'], ['nunki', 'phi_sgr'], ['phi_sgr', 'kaus_media'],
+          ['kaus_media', 'alnasl'], ['alnasl', 'kaus_australis'], ['kaus_australis', 'ascella'], ['ascella', 'tau_sgr'],
+          ['tau_sgr', 'nunki'], ['nunki', 'hip_165'], ['hip_165', 'hip_167'], ['hip_167', 'hip_170'],
+          ['hip_170', 'hip_171'], ['hip_171', 'hip_172'], ['hip_165', 'hip_163'], ['hip_163', 'hip_162'],
+          ['hip_162', 'nunki']
+        ],
+        labelAt: 'kaus_australis'
+      },
+      {
+        name: 'さそり座',
+        lines: [
+          ['pro_sco_pi', 'dschubba'], ['dschubba', 'graffias'], ['dschubba', 'sigma_sco'], ['sigma_sco', 'antares'],
+          ['antares', 'tau_sco'], ['tau_sco', 'epsilon_sco'], ['epsilon_sco', 'mu1_sco'], ['mu1_sco', 'zeta_sco'],
+          ['zeta_sco', 'eta_sco'], ['eta_sco', 'sargas'], ['sargas', 'iota_sco'], ['iota_sco', 'kappa_sco'],
+          ['kappa_sco', 'shaula']
+        ],
+        labelAt: 'antares'
+      },
+      {
+        name: 'ちょうこくしつ座',
+        lines: [
+          ['alpha_scl', 'hip_220'], ['hip_220', 'gamma_scl'], ['gamma_scl', 'beta_scl']
+        ],
+        labelAt: 'alpha_scl'
+      },
+      {
+        name: 'たて座',
+        lines: [
+          ['alpha_sct', 'beta_sct'], ['beta_sct', 'delta_sct'], ['delta_sct', 'hip_157'], ['hip_157', 'alpha_sct']
+        ],
+        labelAt: 'alpha_sct'
+      },
+      {
+        name: 'へび座',
+        lines: [
+          ['sabik', 'xi_ser'], ['xi_ser', 'nu_oph'], ['nu_oph', 'hip_152'], ['hip_152', 'eta_ser'],
+          ['eta_ser', 'theta_ser']
+        ],
+        labelAt: 'sabik'
+      },
+      {
+        name: 'ろくぶんぎ座',
+        lines: [
+          ['alpha_sex', 'gamma_sex'], ['gamma_sex', 'delta_sex'], ['delta_sex', 'beta_sex']
+        ],
+        labelAt: 'alpha_sex'
+      },
+      {
+        name: 'おうし座',
+        lines: [
+          ['tianguan', 'aldebaran'], ['aldebaran', 'hyades_t'], ['hyades_t', 'hyades_g'], ['hyades_g', 'delta_tau'],
+          ['delta_tau', 'ain'], ['ain', 'elnath'], ['hyades_g', 'lambda_tau'], ['lambda_tau', 'hip_38'],
+          ['hip_38', 'hip_53'], ['hip_38', 'omicron_tau'], ['omicron_tau', 'hip_42']
+        ],
+        labelAt: 'aldebaran'
+      },
+      {
+        name: 'ぼうえんきょう座',
+        lines: [
+          ['eps_tel', 'alpha_tel'], ['alpha_tel', 'zeta_tel']
+        ],
+        labelAt: 'alpha_tel'
+      },
+      {
+        name: 'さんかく座',
+        lines: [
+          ['mothallah', 'beta_tri'], ['beta_tri', 'gamma_tri'], ['gamma_tri', 'mothallah']
+        ],
+        labelAt: 'mothallah'
+      },
+      {
+        name: 'みなみのさんかく座',
+        lines: [
+          ['atria', 'beta_tra'], ['beta_tra', 'gamma_tra'], ['gamma_tra', 'atria']
+        ],
+        labelAt: 'atria'
+      },
+      {
+        name: 'きょしちょう座',
+        lines: [
+          ['alpha_tuc', 'gamma_tuc'], ['gamma_tuc', 'hip_2'], ['hip_2', 'zeta_tuc'], ['zeta_tuc', 'eps_tuc'],
+          ['eps_tuc', 'delta_tuc'], ['delta_tuc', 'alpha_tuc']
+        ],
+        labelAt: 'alpha_tuc'
+      },
+      {
+        name: 'おおぐま座',
+        lines: [
+          ['megrez', 'dubhe'], ['dubhe', 'merak'], ['merak', 'phecda'], ['phecda', 'megrez'],
+          ['megrez', 'alioth'], ['alioth', 'mizar'], ['mizar', 'alkaid'], ['phecda', 'chi_uma'],
+          ['chi_uma', 'nu_uma'], ['nu_uma', 'xi_uma'], ['chi_uma', 'psi_uma'], ['psi_uma', 'mu_uma'],
+          ['psi_uma', 'lambda_uma'], ['dubhe', 'hip_103'], ['hip_103', 'omicron_uma'], ['omicron_uma', 'ups_uma'],
+          ['ups_uma', 'merak'], ['merak', 'phi_uma'], ['phi_uma', 'theta_uma'], ['theta_uma', 'iota_uma'],
+          ['kappa_uma', 'theta_uma']
+        ],
+        labelAt: 'alioth'
+      },
+      {
+        name: 'こぐま座',
+        lines: [
+          ['ahfa', 'anwar'], ['anwar', 'pherkad'], ['pherkad', 'kochab'], ['kochab', 'ahfa'],
+          ['ahfa', 'urodelus'], ['urodelus', 'yildun'], ['yildun', 'polaris']
+        ],
+        labelAt: 'kochab'
+      },
+      {
+        name: 'ほ座',
+        lines: [
+          ['alsephina', 'kappa_vel'], ['kappa_vel', 'phi_vel'], ['phi_vel', 'mu_vel'], ['mu_vel', 'hip_106'],
+          ['hip_106', 'psi_vel'], ['psi_vel', 'suhail'], ['suhail', 'regor']
+        ],
+        labelAt: 'regor'
+      },
+      {
+        name: 'おとめ座',
+        lines: [
+          ['hip_120', 'zavijava'], ['zavijava', 'zaniah'], ['zaniah', 'porrima'], ['porrima', 'hip_125'],
+          ['hip_125', 'spica'], ['spica', 'syrma'], ['syrma', 'mu_vir'], ['vindemiatrix', 'delta_vir'],
+          ['delta_vir', 'porrima'], ['hip_125', 'heze'], ['heze', 'tau_vir'], ['tau_vir', 'v109_vir']
+        ],
+        labelAt: 'spica'
+      },
+      {
+        name: 'とびうお座',
+        lines: [
+          ['alpha_vol', 'beta_vol'], ['beta_vol', 'eps_vol'], ['eps_vol', 'delta_vol'], ['delta_vol', 'gamma2_vol'],
+          ['gamma2_vol', 'eps_vol'], ['eps_vol', 'alpha_vol']
+        ],
+        labelAt: 'beta_vol'
+      },
+      {
+        name: 'こぎつね座',
+        lines: [
+          ['hip_169', 'anser'], ['anser', 'hip_177'], ['hip_177', 'hip_182'], ['hip_182', 'c23_vul']
+        ],
+        labelAt: 'anser'
+      },
+      {
+        name: '夏の大三角',
+        lines: [
+          ['st_vega', 'st_altair'], ['st_altair', 'st_deneb'], ['st_deneb', 'st_vega']
+        ],
+        // アルタイルが地平線下（alt < 0）に隠れている時はデネブとベガを結ばない
+        requiresVisible: ['st_altair'],
+        labelAt: null
+      }
+    ];
+
+    // IAU 全88星座データ（中心付近の赤経 RA[時], 赤緯 Dec[度]）
+    const ALL_88_CONSTELLATIONS = [
+      { name: 'アンドロメダ座', ra: 0.81, dec: 37.43, hasLine: true },
+      { name: 'ポンプ座', ra: 10.27, dec: -32.48, hasLine: true },
+      { name: 'ふうちょう座', ra: 16.14, dec: -75.30, hasLine: true },
+      { name: 'みずがめ座', ra: 22.29, dec: -10.79, hasLine: true },
+      { name: 'わし座', ra: 19.67, dec: 3.41, hasLine: true },
+      { name: 'さいだん座', ra: 17.39, dec: -56.59, hasLine: true },
+      { name: 'おひつじ座', ra: 2.64, dec: 20.79, hasLine: true },
+      { name: 'ぎょしゃ座', ra: 6.07, dec: 42.03, hasLine: true },
+      { name: 'うしかい座', ra: 14.71, dec: 31.20, hasLine: true },
+      { name: 'ちょうこくぐ座', ra: 4.70, dec: -37.88, hasLine: true },
+      { name: 'きりん座', ra: 8.86, dec: 69.38, hasLine: true },
+      { name: 'かに座', ra: 8.65, dec: 19.81, hasLine: true },
+      { name: 'りょうけん座', ra: 13.12, dec: 40.10, hasLine: true },
+      { name: 'おおいぬ座', ra: 6.83, dec: -22.14, hasLine: true },
+      { name: 'こいぬ座', ra: 7.65, dec: 6.43, hasLine: true },
+      { name: 'やぎ座', ra: 21.05, dec: -18.02, hasLine: true },
+      { name: 'りゅうこつ座', ra: 8.69, dec: -63.22, hasLine: true },
+      { name: 'カシオペヤ座', ra: 1.32, dec: 62.18, hasLine: true },
+      { name: 'ケンタウルス座', ra: 13.07, dec: -47.34, hasLine: true },
+      { name: 'ケフェウス座', ra: 22.00, dec: 71.01, hasLine: true },
+      { name: 'くじら座', ra: 1.67, dec: -7.18, hasLine: true },
+      { name: 'カメレオン座', ra: 10.69, dec: -79.21, hasLine: true },
+      { name: 'コンパス座', ra: 14.58, dec: -63.03, hasLine: true },
+      { name: 'はと座', ra: 5.86, dec: -35.09, hasLine: true },
+      { name: 'かみのけ座', ra: 12.79, dec: 23.31, hasLine: true },
+      { name: 'みなみのかんむり座', ra: 18.65, dec: -41.15, hasLine: true },
+      { name: 'かんむり座', ra: 15.84, dec: 32.59, hasLine: true },
+      { name: 'からす座', ra: 12.44, dec: -18.44, hasLine: true },
+      { name: 'コップ座', ra: 11.40, dec: -15.93, hasLine: true },
+      { name: 'みなみじゅうじ座', ra: 12.45, dec: -60.19, hasLine: true },
+      { name: 'はくちょう座', ra: 20.59, dec: 44.54, hasLine: true },
+      { name: 'いるか座', ra: 20.69, dec: 11.67, hasLine: true },
+      { name: 'かじき座', ra: 5.24, dec: -59.39, hasLine: true },
+      { name: 'りゅう座', ra: 15.14, dec: 67.01, hasLine: true },
+      { name: 'こうま座', ra: 21.19, dec: 7.76, hasLine: true },
+      { name: 'エリダヌス座', ra: 3.30, dec: -28.76, hasLine: true },
+      { name: 'ろ座', ra: 2.80, dec: -31.63, hasLine: true },
+      { name: 'ふたご座', ra: 7.07, dec: 22.60, hasLine: true },
+      { name: 'つる座', ra: 22.46, dec: -46.35, hasLine: true },
+      { name: 'ヘルクレス座', ra: 17.39, dec: 27.50, hasLine: true },
+      { name: 'とけい座', ra: 3.28, dec: -53.34, hasLine: true },
+      { name: 'うみへび座', ra: 11.61, dec: -14.53, hasLine: true },
+      { name: 'みずへび座', ra: 2.34, dec: -69.96, hasLine: true },
+      { name: 'インディアン座', ra: 21.97, dec: -59.71, hasLine: true },
+      { name: 'とかげ座', ra: 22.46, dec: 46.04, hasLine: true },
+      { name: 'しし座', ra: 10.67, dec: 13.14, hasLine: true },
+      { name: 'こじし座', ra: 10.24, dec: 32.14, hasLine: true },
+      { name: 'うさぎ座', ra: 5.57, dec: -19.05, hasLine: true },
+      { name: 'てんびん座', ra: 15.20, dec: -15.23, hasLine: true },
+      { name: 'おおかみ座', ra: 15.22, dec: -42.71, hasLine: true },
+      { name: 'やまねこ座', ra: 7.99, dec: 47.47, hasLine: true },
+      { name: 'こと座', ra: 18.85, dec: 36.69, hasLine: true },
+      { name: 'テーブルさん座', ra: 5.42, dec: -77.50, hasLine: true },
+      { name: 'けんびきょう座', ra: 20.96, dec: -36.27, hasLine: true },
+      { name: 'いっかくじゅう座', ra: 7.06, dec: 0.28, hasLine: true },
+      { name: 'はえ座', ra: 12.59, dec: -70.16, hasLine: true },
+      { name: 'じょうぎ座', ra: 16.08, dec: -51.35, hasLine: true },
+      { name: 'はちぶんぎ座', ra: 23.00, dec: -82.16, hasLine: true },
+      { name: 'へびつかい座', ra: 17.39, dec: -7.91, hasLine: true },
+      { name: 'オリオン座', ra: 5.58, dec: 5.95, hasLine: true },
+      { name: 'くじゃく座', ra: 19.61, dec: -65.78, hasLine: true },
+      { name: 'ペガスス座', ra: 22.70, dec: 19.47, hasLine: true },
+      { name: 'ペルセウス座', ra: 3.17, dec: 45.01, hasLine: true },
+      { name: 'ほうおう座', ra: 0.93, dec: -48.58, hasLine: true },
+      { name: 'がか座', ra: 5.71, dec: -53.47, hasLine: true },
+      { name: 'うお座', ra: 0.48, dec: 13.69, hasLine: true },
+      { name: 'みなみのうお座', ra: 22.28, dec: -30.64, hasLine: true },
+      { name: 'とも座', ra: 7.26, dec: -31.18, hasLine: true },
+      { name: 'らしんばん座', ra: 8.95, dec: -27.35, hasLine: true },
+      { name: 'レチクル座', ra: 3.92, dec: -60.00, hasLine: true },
+      { name: 'や座', ra: 19.65, dec: 18.86, hasLine: true },
+      { name: 'いて座', ra: 19.10, dec: -28.47, hasLine: true },
+      { name: 'さそり座', ra: 16.89, dec: -27.03, hasLine: true },
+      { name: 'ちょうこくしつ座', ra: 0.44, dec: -32.09, hasLine: true },
+      { name: 'たて座', ra: 18.67, dec: -9.89, hasLine: true },
+      { name: 'へび座', ra: 16.95, dec: 6.12, hasLine: true },
+      { name: 'ろくぶんぎ座', ra: 10.27, dec: -2.61, hasLine: true },
+      { name: 'おうし座', ra: 4.70, dec: 14.88, hasLine: true },
+      { name: 'ぼうえんきょう座', ra: 19.32, dec: -51.04, hasLine: true },
+      { name: 'さんかく座', ra: 2.18, dec: 31.48, hasLine: true },
+      { name: 'みなみのさんかく座', ra: 16.08, dec: -65.39, hasLine: true },
+      { name: 'きょしちょう座', ra: 23.78, dec: -65.83, hasLine: true },
+      { name: 'おおぐま座', ra: 11.31, dec: 50.72, hasLine: true },
+      { name: 'こぐま座', ra: 15.00, dec: 77.70, hasLine: true },
+      { name: 'ほ座', ra: 9.58, dec: -47.17, hasLine: true },
+      { name: 'おとめ座', ra: 13.41, dec: -4.16, hasLine: true },
+      { name: 'とびうお座', ra: 7.80, dec: -69.80, hasLine: true },
+      { name: 'こぎつね座', ra: 20.23, dec: 24.44, hasLine: true }
+    ];
+
+    const DEG2RAD = Math.PI / 180;
+    const RAD2DEG = 180 / Math.PI;
+
+    // 背景の小さな星をランダム生成（固定シード風）
+    const BG_STARS = [];
+    (function generateBgStars() {
+      let seed = 4219;
+      const rand = () => {
+        seed = (seed * 16807) % 2147483647;
+        return (seed - 1) / 2147483646;
+      };
+      for (let i = 0; i < 650; i++) {
+        const ra = rand() * 24;
+        const dec = Math.asin(rand() * 2 - 1) * (180 / Math.PI);
+        const mag = 3.2 + rand() * 2.4;
+        const tint = rand();
+        const color = tint > 0.75 ? '#cfe2ff' : tint < 0.15 ? '#ffe3c4' : '#f1f5f9';
+        BG_STARS.push({ ra, dec, mag, color });
+      }
+    })();
+
+    // =========================================================
+    // 2. 天体計算（ユリウス日 / GMST / LST / 地平座標変換）
+    // =========================================================
+    function toJulianDate(date) {
+      return date.getTime() / 86400000 + 2440587.5;
+    }
+
+    function getGMST(date) {
+      const jd = toJulianDate(date);
+      const d = jd - 2451545.0;
+      let gmst = 280.46061837 + 360.98564736629 * d;
+      gmst = ((gmst % 360) + 360) % 360;
+      return gmst; // 度 (0〜360)
+    }
+
+    // 赤道座標 (ra: 時, dec: 度) -> 地平座標 (az: 度[北0,東90], alt: 度)
+    function equatorialToHorizontal(raHours, decDeg, latDeg, lonDeg, gmstDeg) {
+      const lstDeg = ((gmstDeg + lonDeg) % 360 + 360) % 360;
+      const raDeg = raHours * 15;
+      const ha = ((lstDeg - raDeg) * DEG2RAD);
+      const dec = decDeg * DEG2RAD;
+      const lat = latDeg * DEG2RAD;
+
+      const sinAlt = Math.sin(dec) * Math.sin(lat) + Math.cos(dec) * Math.cos(lat) * Math.cos(ha);
+      const alt = Math.asin(Math.max(-1, Math.min(1, sinAlt)));
+
+      const cosAzNum = Math.sin(dec) - Math.sin(alt) * Math.sin(lat);
+      const cosAzDen = Math.cos(alt) * Math.cos(lat);
+      let az = Math.acos(Math.max(-1, Math.min(1, cosAzNum / (Math.abs(cosAzDen) < 1e-10 ? 1e-10 : cosAzDen))));
+      if (Math.sin(ha) > 0) {
+        az = 2 * Math.PI - az;
+      }
+      return { az: az * RAD2DEG, alt: alt * RAD2DEG };
+    }
+
+    // 方位角・高度から3D単位ベクトル (x: 東, y: 上, z: 北)
+    function azAltToVec(azDeg, altDeg) {
+      const az = azDeg * DEG2RAD;
+      const alt = altDeg * DEG2RAD;
+      return {
+        x: Math.cos(alt) * Math.sin(az),
+        y: Math.sin(alt),
+        z: Math.cos(alt) * Math.cos(az)
+      };
+    }
+
+    // ハバーサイン公式（2点間の距離 km）
+    function haversineKm(lat1, lon1, lat2, lon2) {
+      const R = 6371;
+      const dLat = (lat2 - lat1) * DEG2RAD;
+      const dLon = (lon2 - lon1) * DEG2RAD;
+      const a = Math.sin(dLat / 2) ** 2 +
+                Math.cos(lat1 * DEG2RAD) * Math.cos(lat2 * DEG2RAD) *
+                Math.sin(dLon / 2) ** 2;
+      return 2 * R * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+    }
+
+    function formatCoord(lat, lon) {
+      const ns = lat >= 0 ? '北緯' : '南緯';
+      const ew = lon >= 0 ? '東経' : '西経';
+      return `${ns} ${Math.abs(lat).toFixed(1)}° / ${ew} ${Math.abs(lon).toFixed(1)}°`;
+    }
+
+    function formatGMT(date) {
+      const y = date.getUTCFullYear();
+      const m = String(date.getUTCMonth() + 1).padStart(2, '0');
+      const d = String(date.getUTCDate()).padStart(2, '0');
+      const hh = String(date.getUTCHours()).padStart(2, '0');
+      const mm = String(date.getUTCMinutes()).padStart(2, '0');
+      return `${y}年${m}月${d}日 ${hh}:${mm} GMT`;
+    }
+
+    function azToCompass(az) {
+      const dirs = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
+      return dirs[Math.round(((az % 360) + 360) % 360 / 45) % 8];
+    }
+
+    // =========================================================
+    // 3. ゲーム状態管理
+    // =========================================================
+    const state = {
+      started: false,
+      mode: 'game', // 'game' | 'explore'
+      round: 1,
+      maxRounds: 5,
+      totalScore: 0,
+      roundHistory: [],
+      actualLat: 35.68,
+      actualLon: 139.77,
+      simDate: new Date(),
+      guessLat: null,
+      guessLon: null,
+      answered: false,
+
+      // カメラ状態（視線方向）
+      camAz: 0,     // 0=北, 90=東, 180=南, 270=西
+      camAlt: 32,   // -10〜89度
+      fov: 75,      // 視野角 (度)
+
+      // トグル
+      showConstellations: true,
+      highlightPolaris: false,
+      showGrid: true,
+      hiddenStars: new Set(),
+      hiddenConstellations: new Set(),
+
+      // 地図拡大状態
+      mapExpanded: false
+    };
+
+    // DOM参照
+    const canvas = document.getElementById('sky-canvas');
+    const ctx = canvas.getContext('2d');
+    const startOverlay = document.getElementById('start-overlay');
+    const hudTop = document.getElementById('hud-top');
+    const hudLeft = document.getElementById('hud-left');
+    const mapPanel = document.getElementById('map-panel');
+    const gmtDisplay = document.getElementById('gmt-display');
+    const roundNum = document.getElementById('round-num');
+    const totalScoreEl = document.getElementById('total-score');
+    const azDisplay = document.getElementById('az-display');
+    const altDisplay = document.getElementById('alt-display');
+    const fovDisplay = document.getElementById('fov-display');
+    const mapCoordsLabel = document.getElementById('map-coords-label');
+    const submitGuessBtn = document.getElementById('submit-guess-btn');
+    const nextRoundBtn = document.getElementById('next-round-btn');
+    const resultCard = document.getElementById('result-card');
+    const explorePanel = document.getElementById('explore-panel');
+    const gameHudStats = document.getElementById('game-hud-stats');
+    const exploreHudBadge = document.getElementById('explore-hud-badge');
+    const exploreLatRange = document.getElementById('explore-lat');
+    const exploreLatNum = document.getElementById('explore-lat-num');
+    const exploreLatVal = document.getElementById('explore-lat-val');
+    const exploreLonRange = document.getElementById('explore-lon');
+    const exploreLonNum = document.getElementById('explore-lon-num');
+    const exploreLonVal = document.getElementById('explore-lon-val');
+
+    function syncExploreInputs() {
+      const lat = state.actualLat;
+      const lon = state.actualLon;
+      exploreLatRange.value = lat.toFixed(1);
+      exploreLatNum.value = lat.toFixed(1);
+      exploreLatVal.textContent = `${Math.abs(lat).toFixed(1)}° ${lat >= 0 ? 'N' : 'S'}`;
+
+      exploreLonRange.value = lon.toFixed(1);
+      exploreLonNum.value = lon.toFixed(1);
+      exploreLonVal.textContent = `${Math.abs(lon).toFixed(1)}° ${lon >= 0 ? 'E' : 'W'}`;
+
+      syncTimeUI();
+    }
+
+    function applyExploreUpdate() {
+      let lat = parseFloat(exploreLatNum.value);
+      let lon = parseFloat(exploreLonNum.value);
+      if (isNaN(lat)) lat = 0;
+      if (isNaN(lon)) lon = 0;
+      state.actualLat = Math.max(-90, Math.min(90, lat));
+      state.actualLon = Math.max(-180, Math.min(180, lon));
+
+      syncExploreInputs();
+      renderSky();
+    }
+
+
+    // =========================================================
+    // 3.5 日時ドック（自由観察モード）
+    // =========================================================
+    const timeDock = document.getElementById('time-dock');
+    const tdMain = document.getElementById('td-main');
+    const tdSub = document.getElementById('td-sub');
+    const tdDayCv = document.getElementById('td-day-strip');
+    const tdDateCv = document.getElementById('td-date-strip');
+    const tdYear = document.getElementById('td-year');
+    const tdEdit = document.getElementById('td-edit');
+    const tdInput = document.getElementById('td-input');
+    const tdDetail = document.getElementById('td-detail');
+    const tdHint = document.getElementById('td-hint');
+    const TD_UNITS = ['10m', '1h', '1d', '1M', '1y'];
+    const TD_SPEEDS = [1, 60, 600, 3600, 86400];
+    const td = { frame: 'local', unit: '1h', speed: 600, dir: 0, collapsed: window.innerWidth < 1024 };
+    const WEEK = ['日', '月', '火', '水', '木', '金', '土'];
+    const pad2 = (n) => String(n).padStart(2, '0');
+
+    // 操作系の時刻基準: local = 経度から求めた現地平均太陽時 / gmt = UTC
+    function frameOffsetMs(frame) {
+      return (frame || td.frame) === 'local' ? state.actualLon / 15 * 3600000 : 0;
+    }
+    function frameParts(date, frame) {
+      const d = new Date(date.getTime() + frameOffsetMs(frame));
+      return { y: d.getUTCFullYear(), mo: d.getUTCMonth(), d: d.getUTCDate(), h: d.getUTCHours(), mi: d.getUTCMinutes(), wd: d.getUTCDay() };
+    }
+    function setFromFrame(y, mo, d, h, mi, frame) {
+      const dt = new Date(Date.UTC(2000, 0, 1));
+      dt.setUTCFullYear(y, mo, d); dt.setUTCHours(h, mi, 0, 0);
+      state.simDate = new Date(dt.getTime() - frameOffsetMs(frame));
+    }
+    function daysInMonth(y, mo) { return new Date(Date.UTC(y, mo + 1, 0)).getUTCDate(); }
+    function daysInYear(y) { return (y % 4 === 0 && y % 100 !== 0) || y % 400 === 0 ? 366 : 365; }
+
+    function commitTime() { syncTimeUI(); renderSky(); }
+
+    function stepTime(dir, unit) {
+      unit = unit || td.unit;
+      if (unit === '10m') state.simDate = new Date(state.simDate.getTime() + dir * 600000);
+      else if (unit === '1h') state.simDate = new Date(state.simDate.getTime() + dir * 3600000);
+      else if (unit === '1d') state.simDate = new Date(state.simDate.getTime() + dir * 86400000);
+      else {
+        const p = frameParts(state.simDate);
+        let y = p.y, mo = p.mo;
+        if (unit === '1M') { mo += dir; y += Math.floor(mo / 12); mo = ((mo % 12) + 12) % 12; }
+        else y += dir;
+        setFromFrame(y, mo, Math.min(p.d, daysInMonth(y, mo)), p.h, p.mi);
+      }
+      commitTime();
+    }
+
+    // ---- 太陽高度（簡易計算）: ストリップの昼/夜の色分け用 ----
+    function sunAltitude(ms) {
+      const date = new Date(ms);
+      const n = toJulianDate(date) - 2451545.0;
+      const L = (280.460 + 0.9856474 * n) % 360;
+      const g = ((357.528 + 0.9856003 * n) % 360) * DEG2RAD;
+      const lam = (L + 1.915 * Math.sin(g) + 0.020 * Math.sin(2 * g)) * DEG2RAD;
+      const eps = (23.439 - 0.0000004 * n) * DEG2RAD;
+      const ra = Math.atan2(Math.cos(eps) * Math.sin(lam), Math.cos(lam)) * RAD2DEG / 15;
+      const dec = Math.asin(Math.sin(eps) * Math.sin(lam)) * RAD2DEG;
+      return equatorialToHorizontal(((ra % 24) + 24) % 24, dec, state.actualLat, state.actualLon, getGMST(date)).alt;
+    }
+    const SUN_STOPS = [[-18, [8, 12, 28]], [-12, [30, 27, 75]], [-6, [88, 53, 130]], [0, [249, 115, 22]], [6, [250, 190, 70]], [20, [96, 165, 250]]];
+    function sunColor(alt) {
+      if (alt <= SUN_STOPS[0][0]) return 'rgb(' + SUN_STOPS[0][1].join(',') + ')';
+      for (let i = 1; i < SUN_STOPS.length; i++) {
+        if (alt <= SUN_STOPS[i][0]) {
+          const [a0, c0] = SUN_STOPS[i - 1], [a1, c1] = SUN_STOPS[i];
+          const t = (alt - a0) / (a1 - a0);
+          return 'rgb(' + c0.map((v, k) => Math.round(v + (c1[k] - v) * t)).join(',') + ')';
+        }
+      }
+      return 'rgb(' + SUN_STOPS[SUN_STOPS.length - 1][1].join(',') + ')';
+    }
+
+    function prepCanvas(cv) {
+      const dpr2 = Math.min(window.devicePixelRatio || 1, 2);
+      const w = Math.max(1, Math.round(cv.clientWidth)), h = 38;
+      if (cv.width !== Math.round(w * dpr2) || cv.height !== Math.round(h * dpr2)) { cv.width = Math.round(w * dpr2); cv.height = Math.round(h * dpr2); }
+      const c = cv.getContext('2d');
+      c.setTransform(dpr2, 0, 0, dpr2, 0, 0);
+      c.clearRect(0, 0, w, h);
+      return { c, w, h };
+    }
+    function drawMarker(c, x, h, label) {
+      c.save();
+      c.strokeStyle = '#ffffff'; c.lineWidth = 2; c.shadowColor = 'rgba(0,0,0,.8)'; c.shadowBlur = 4;
+      c.beginPath(); c.moveTo(x, 0); c.lineTo(x, h); c.stroke();
+      c.fillStyle = '#ffffff';
+      c.beginPath(); c.moveTo(x - 5, 0); c.lineTo(x + 5, 0); c.lineTo(x, 7); c.closePath(); c.fill();
+      c.restore();
+    }
+    function drawDayStrip() {
+      const { c, w, h } = prepCanvas(tdDayCv);
+      const p = frameParts(state.simDate);
+      const t0 = new Date(Date.UTC(2000, 0, 1)); t0.setUTCFullYear(p.y, p.mo, p.d); t0.setUTCHours(0, 0, 0, 0);
+      const base = t0.getTime() - frameOffsetMs();
+      const step = 3;
+      for (let x = 0; x < w; x += step) {
+        c.fillStyle = sunColor(sunAltitude(base + ((x + step / 2) / w) * 86400000));
+        c.fillRect(x, 0, step + 0.5, h);
+      }
+      c.fillStyle = 'rgba(255,255,255,.75)'; c.font = '10px Inter, sans-serif'; c.textBaseline = 'bottom';
+      for (let hr = 0; hr <= 24; hr += 3) {
+        const x = (hr / 24) * w;
+        c.fillRect(Math.min(w - 1, x), h - 8, 1, 8);
+        c.textAlign = hr === 0 ? 'left' : hr === 24 ? 'right' : 'center';
+        c.fillText(String(hr), hr === 0 ? x + 2 : hr === 24 ? x - 2 : x, h - 8);
+      }
+      drawMarker(c, ((p.h * 60 + p.mi) / 1440) * w, h);
+    }
+    function drawDateStrip() {
+      const { c, w, h } = prepCanvas(tdDateCv);
+      const p = frameParts(state.simDate);
+      const nd = daysInYear(p.y);
+      const step = 2;
+      for (let x = 0; x < w; x += step) {
+        const doy = Math.min(nd - 1, Math.floor(((x + step / 2) / w) * nd));
+        const t = new Date(Date.UTC(2000, 0, 1)); t.setUTCFullYear(p.y, 0, 1 + doy); t.setUTCHours(p.h, p.mi, 0, 0);
+        c.fillStyle = sunColor(sunAltitude(t.getTime() - frameOffsetMs()));
+        c.fillRect(x, 0, step + 0.5, h);
+      }
+      c.fillStyle = 'rgba(255,255,255,.8)'; c.font = '10px "Noto Sans JP", sans-serif'; c.textBaseline = 'bottom'; c.textAlign = 'center';
+      let acc = 0;
+      for (let m = 0; m < 12; m++) {
+        const dm = daysInMonth(p.y, m);
+        const x0 = (acc / nd) * w, x1 = ((acc + dm) / nd) * w;
+        if (m > 0) c.fillRect(x0, h - 8, 1, 8);
+        c.fillText((m + 1) + '月', (x0 + x1) / 2, h - 8);
+        acc += dm;
+      }
+      let doyNow = p.d - 1; for (let m = 0; m < p.mo; m++) doyNow += daysInMonth(p.y, m);
+      drawMarker(c, ((doyNow + 0.5) / nd) * w, h);
+    }
+
+    function fmtParts(p) { return `${p.y}年${pad2(p.mo + 1)}月${pad2(p.d)}日(${WEEK[p.wd]}) ${pad2(p.h)}:${pad2(p.mi)}`; }
+    function syncTimeUI() {
+      gmtDisplay.textContent = formatGMT(state.simDate);
+      if (timeDock.classList.contains('hidden')) return;
+      const other = td.frame === 'local' ? 'gmt' : 'local';
+      const pm = frameParts(state.simDate), po = frameParts(state.simDate, other);
+      tdMain.textContent = fmtParts(pm) + (td.frame === 'gmt' ? ' GMT' : '');
+      if (td.frame === 'gmt') tdSub.textContent = `現地平均太陽時 ${pad2(po.h)}:${pad2(po.mi)}（経度基準）`;
+      else tdSub.textContent = `GMT ${pad2(po.h)}:${pad2(po.mi)}（${po.mo + 1}/${po.d}）`;
+      tdYear.textContent = pm.y;
+      document.querySelectorAll('.td-frame-btn').forEach(b => {
+        const on = b.dataset.frame === td.frame;
+        b.className = 'td-frame-btn px-2.5 py-1.5 ' + (on ? 'bg-sky-500/30 text-sky-100 font-semibold' : 'bg-slate-800/70 text-slate-300 hover:bg-slate-700/80');
+      });
+      document.querySelectorAll('#td-units .td-chip').forEach(b => b.classList.toggle('on', b.dataset.unit === td.unit));
+      document.querySelectorAll('#td-speeds .td-chip').forEach(b => b.classList.toggle('on', Number(b.dataset.speed) === td.speed));
+      document.querySelectorAll('#td-markers [data-marker]').forEach(b => {
+        const mk = CMD_MARKERS[b.dataset.marker];
+        const on = mk.mo !== undefined ? (pm.mo === mk.mo && pm.d === mk.d) : (pm.h === mk.h && pm.mi === mk.mi);
+        b.classList.toggle('on', on);
+      });
+      document.getElementById('td-rev').classList.toggle('on', td.dir < 0);
+      document.getElementById('td-fwd').classList.toggle('on', td.dir > 0);
+      document.getElementById('td-pause').classList.toggle('on', td.dir === 0);
+      if (!td.collapsed) { drawDayStrip(); drawDateStrip(); }
+    }
+    function applyCollapse() {
+      tdDetail.classList.toggle('hidden', td.collapsed);
+      tdHint.style.display = td.collapsed ? 'none' : '';
+      document.getElementById('td-collapse').textContent = td.collapsed ? '▴' : '▾';
+      syncTimeUI();
+    }
+    function showTimeDock() { timeDock.classList.remove('hidden'); applyCollapse(); }
+    function hideTimeDock() { cmdPalette.classList.add('hidden'); timeDock.classList.add('hidden'); td.dir = 0; tdEdit.classList.add('hidden'); tdEdit.classList.remove('flex'); }
+
+    // ---- ストリップのドラッグ ----
+    function bindStrip(cv, onPos, onWheel) {
+      let drag = false;
+      const pos = (e) => { const r = cv.getBoundingClientRect(); return Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)); };
+      cv.addEventListener('pointerdown', (e) => { drag = true; cv.setPointerCapture(e.pointerId); td.dir = 0; onPos(pos(e)); });
+      cv.addEventListener('pointermove', (e) => { if (drag) onPos(pos(e)); });
+      const end = () => { drag = false; };
+      cv.addEventListener('pointerup', end); cv.addEventListener('pointercancel', end);
+      cv.addEventListener('wheel', (e) => { e.preventDefault(); onWheel(e.deltaY < 0 ? 1 : -1, e.shiftKey); }, { passive: false });
+    }
+    bindStrip(tdDayCv, (x) => {
+      const p = frameParts(state.simDate);
+      const min = Math.min(1439, Math.round(x * 1440));
+      setFromFrame(p.y, p.mo, p.d, Math.floor(min / 60), min % 60); commitTime();
+    }, (dir, shift) => stepTime(dir, shift ? '1h' : '10m'));
+    bindStrip(tdDateCv, (x) => {
+      const p = frameParts(state.simDate);
+      const doy = Math.min(daysInYear(p.y) - 1, Math.floor(x * daysInYear(p.y)));
+      const t = new Date(Date.UTC(2000, 0, 1)); t.setUTCFullYear(p.y, 0, 1 + doy);
+      setFromFrame(p.y, t.getUTCMonth(), t.getUTCDate(), p.h, p.mi); commitTime();
+    }, (dir, shift) => stepTime(dir, shift ? '1M' : '1d'));
+
+    // ---- ボタン類 ----
+    function holdRepeat(btn, fn) {
+      let to = null, iv = null;
+      const stop = () => { clearTimeout(to); clearInterval(iv); to = iv = null; };
+      btn.addEventListener('pointerdown', (e) => { e.preventDefault(); td.dir = 0; fn(); to = setTimeout(() => { iv = setInterval(fn, 90); }, 380); });
+      ['pointerup', 'pointerleave', 'pointercancel'].forEach(ev => btn.addEventListener(ev, stop));
+    }
+    holdRepeat(document.getElementById('td-step-prev'), () => stepTime(-1));
+    holdRepeat(document.getElementById('td-step-next'), () => stepTime(1));
+    document.querySelectorAll('#td-units .td-chip').forEach(b => b.addEventListener('click', () => { td.unit = b.dataset.unit; syncTimeUI(); }));
+    document.querySelectorAll('#td-speeds .td-chip').forEach(b => b.addEventListener('click', () => { td.speed = Number(b.dataset.speed); syncTimeUI(); }));
+    document.getElementById('td-fwd').addEventListener('click', () => { td.dir = td.dir > 0 ? 0 : 1; syncTimeUI(); });
+    document.getElementById('td-rev').addEventListener('click', () => { td.dir = td.dir < 0 ? 0 : -1; syncTimeUI(); });
+    document.getElementById('td-pause').addEventListener('click', () => { td.dir = 0; syncTimeUI(); });
+    document.getElementById('td-now').addEventListener('click', () => { td.dir = 0; state.simDate = new Date(); commitTime(); });
+    document.getElementById('td-collapse').addEventListener('click', () => { td.collapsed = !td.collapsed; applyCollapse(); });
+    document.querySelectorAll('.td-frame-btn').forEach(b => b.addEventListener('click', () => { td.frame = b.dataset.frame; syncTimeUI(); }));
+    document.getElementById('td-year-prev').addEventListener('click', () => stepTime(-1, '1y'));
+    document.getElementById('td-year-next').addEventListener('click', () => stepTime(1, '1y'));
+
+    // 日時の直接入力
+    document.getElementById('td-datebtn').addEventListener('click', () => {
+      const open = tdEdit.classList.contains('hidden');
+      tdEdit.classList.toggle('hidden', !open); tdEdit.classList.toggle('flex', open);
+      if (open) { const p = frameParts(state.simDate); tdInput.value = `${String(p.y).padStart(4, '0')}-${pad2(p.mo + 1)}-${pad2(p.d)}T${pad2(p.h)}:${pad2(p.mi)}`; }
+    });
+    function applyTdInput() {
+      if (!tdInput.value) return;
+      const [dp, tp] = tdInput.value.split('T');
+      const [y, m, d] = dp.split('-').map(Number); const [hh, mm] = tp.split(':').map(Number);
+      td.dir = 0; setFromFrame(y, m - 1, d, hh, mm); commitTime();
+    }
+    tdInput.addEventListener('change', applyTdInput);
+    document.getElementById('td-edit-ok').addEventListener('click', () => { applyTdInput(); tdEdit.classList.add('hidden'); tdEdit.classList.remove('flex'); });
+
+    // キーボード操作
+    document.addEventListener('keydown', (e) => {
+      if (!state.started || state.mode !== 'explore' || timeDock.classList.contains('hidden')) return;
+      if (!document.getElementById('settings-modal').classList.contains('hidden')) return;
+      const tag = (e.target.tagName || '').toLowerCase();
+      if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
+      let handled = true;
+      switch (e.key) {
+        case 'ArrowLeft': stepTime(-1, e.shiftKey ? '1h' : '10m'); break;
+        case 'ArrowRight': stepTime(1, e.shiftKey ? '1h' : '10m'); break;
+        case 'ArrowUp': stepTime(1, e.shiftKey ? '1M' : '1d'); break;
+        case 'ArrowDown': stepTime(-1, e.shiftKey ? '1M' : '1d'); break;
+        case ' ': td.dir = td.dir === 0 ? 1 : 0; syncTimeUI(); break;
+        case '[': td.speed = TD_SPEEDS[Math.max(0, TD_SPEEDS.indexOf(td.speed) - 1)]; syncTimeUI(); break;
+        case ']': td.speed = TD_SPEEDS[Math.min(TD_SPEEDS.length - 1, TD_SPEEDS.indexOf(td.speed) + 1)]; syncTimeUI(); break;
+        default: handled = false;
+      }
+      if (handled) e.preventDefault();
+    });
+    if (window.ResizeObserver) new ResizeObserver(() => { if (!timeDock.classList.contains('hidden')) syncTimeUI(); }).observe(timeDock);
+
+
+    // =========================================================
+    // 3.6 コマンド入力（/set ...）
+    // =========================================================
+    const cmdPalette = document.getElementById('cmd-palette');
+    const cmdInput = document.getElementById('cmd-input');
+    const cmdMsg = document.getElementById('cmd-msg');
+    const cmdSugg = document.getElementById('cmd-sugg');
+    const cmdToast = document.getElementById('cmd-toast');
+    // marker: 日付(mo は 0始まり)と時刻。date を持たないものは日付を変えない
+    const CMD_MARKERS = {
+      night:  { label: '夜0時',          h: 0,  mi: 0 },
+      day:    { label: '昼12時',         h: 12, mi: 0 },
+      spring: { label: '春（4/20 21:00）', mo: 3,  d: 20, h: 21, mi: 0 },
+      summer: { label: '夏（8/5 21:00）',  mo: 7,  d: 5,  h: 21, mi: 0 },
+      fall:   { label: '秋（10/25 21:00）', mo: 9,  d: 25, h: 21, mi: 0 },
+      winter: { label: '冬（1/25 21:00）', mo: 0,  d: 25, h: 21, mi: 0 }
+    };
+    const CMD_ALIAS = { autumn: 'fall', midnight: 'night', noon: 'day' };
+    const CMD_HELP = '/set <night|day|spring|summer|fall|winter> [g|t]　g=GMT, t=現地(省略時)　/now　/help';
+    let cmdToastTimer = null;
+
+    function showToast(text) {
+      cmdToast.textContent = text;
+      cmdToast.classList.remove('hidden');
+      clearTimeout(cmdToastTimer);
+      cmdToastTimer = setTimeout(() => cmdToast.classList.add('hidden'), 2600);
+    }
+    function setCmdMsg(text, kind) {
+      cmdMsg.textContent = text;
+      cmdMsg.className = 'mt-2 min-h-[16px] text-[12px] ' + (kind === 'err' ? 'text-rose-300' : kind === 'ok' ? 'text-emerald-300' : 'text-slate-400');
+    }
+    function openCmd() {
+      if (!state.started || state.mode !== 'explore' || timeDock.classList.contains('hidden')) return;
+      td.dir = 0; syncTimeUI();
+      cmdPalette.classList.remove('hidden');
+      cmdInput.value = '/';
+      setCmdMsg('コマンドは / で始めます。/help で一覧。');
+      updateCmdSugg();
+      setTimeout(() => { cmdInput.focus(); cmdInput.setSelectionRange(1, 1); }, 0);
+    }
+    function closeCmd() { cmdPalette.classList.add('hidden'); cmdInput.blur(); }
+
+    // 入力内容に応じた候補チップ
+    function updateCmdSugg() {
+      const v = cmdInput.value;
+      let items = [];
+      if (!v.startsWith('/')) {
+        setCmdMsg(v ? 'コマンドは / で始めてください（例: /set night）' : '', v ? 'err' : '');
+      } else {
+        const parts = v.slice(1).split(/\s+/);
+        const trailingSpace = /\s$/.test(v);
+        if (parts.length <= 1 && !trailingSpace) {
+          items = ['set', 'now', 'help'].filter(c => c.startsWith((parts[0] || '').toLowerCase())).map(c => ({ t: '/' + c + (c === 'set' ? ' ' : ''), l: '/' + c }));
+        } else if ((parts[0] || '').toLowerCase() === 'set') {
+          if (parts.length <= 2 && !(parts.length === 2 && trailingSpace)) {
+            const q = (parts[1] || '').toLowerCase();
+            items = Object.keys(CMD_MARKERS).filter(k => k.startsWith(q)).map(k => ({ t: '/set ' + k + ' ', l: k + ' … ' + CMD_MARKERS[k].label }));
+          } else {
+            const base = '/set ' + parts[1] + ' ';
+            items = [{ t: base + 't', l: 't 現地' }, { t: base + 'g', l: 'g GMT' }];
+          }
+        }
+      }
+      cmdSugg.innerHTML = '';
+      items.forEach(it => {
+        const b = document.createElement('button');
+        b.className = 'td-chip font-mono'; b.textContent = it.l;
+        b.addEventListener('click', () => { cmdInput.value = it.t; cmdInput.focus(); updateCmdSugg(); });
+        cmdSugg.appendChild(b);
+      });
+    }
+
+    // marker 適用（コマンドとUIボタン共通）。frame: 'local' | 'gmt'
+    function applyMarker(name, frame) {
+      const mk = CMD_MARKERS[name];
+      const p = frameParts(state.simDate, frame);
+      const mo = mk.mo !== undefined ? mk.mo : p.mo;
+      const d = mk.d !== undefined ? mk.d : p.d;
+      td.dir = 0; td.frame = frame;
+      setFromFrame(p.y, mo, d, mk.h, mk.mi, frame);
+      commitTime();
+      return `${name}: ${fmtParts(frameParts(state.simDate, frame))} ${frame === 'gmt' ? 'GMT' : '（現地）'}`;
+    }
+    document.querySelectorAll('#td-markers [data-marker]').forEach(b => b.addEventListener('click', () => {
+      showToast('✓ ' + applyMarker(b.dataset.marker, td.frame));
+    }));
+
+    // /set の実処理
+    function cmdSet(args) {
+      if (args.length === 0) return { err: 'marker を指定してください。例: /set night　（' + Object.keys(CMD_MARKERS).join(' / ') + '）' };
+      let name = args[0].toLowerCase(); name = CMD_ALIAS[name] || name;
+      const mk = CMD_MARKERS[name];
+      if (!mk) return { err: `不明な marker「${args[0]}」。使えるもの: ${Object.keys(CMD_MARKERS).join(', ')}` };
+      let frame = 'local';
+      if (args.length >= 2) {
+        const f = args[1].toLowerCase();
+        if (f === 'g') frame = 'gmt'; else if (f === 't') frame = 'local';
+        else return { err: `基準「${args[1]}」は不正です。g（GMT）か t（現地）を指定してください。` };
+      }
+      if (args.length > 2) return { err: '引数が多すぎます。/set <marker> [g|t]' };
+      return { ok: applyMarker(name, frame) };
+    }
+    function runCommand(raw) {
+      const v = raw.trim();
+      if (!v.startsWith('/')) return { err: 'コマンドは / で始めてください（例: /set night）' };
+      const [cmd, ...args] = v.slice(1).split(/\s+/);
+      switch ((cmd || '').toLowerCase()) {
+        case 'set': return cmdSet(args);
+        case 'now': td.dir = 0; state.simDate = new Date(); commitTime(); return { ok: '現在時刻にしました' };
+        case 'help': case '?': return { info: CMD_HELP };
+        case '': return { err: 'コマンド名がありません。/help で一覧を表示します。' };
+        default: return { err: `不明なコマンド「/${cmd}」。/help で一覧を表示します。` };
+      }
+    }
+    function submitCmd() {
+      const r = runCommand(cmdInput.value);
+      if (r.ok) { closeCmd(); showToast('✓ ' + r.ok); }
+      else if (r.info) setCmdMsg(r.info);
+      else setCmdMsg(r.err, 'err');
+    }
+
+    cmdInput.addEventListener('input', updateCmdSugg);
+    cmdInput.addEventListener('keydown', (e) => {
+      e.stopPropagation();
+      if (e.key === 'Enter') { e.preventDefault(); submitCmd(); }
+      else if (e.key === 'Escape') { e.preventDefault(); closeCmd(); }
+      else if (e.key === 'Tab') {
+        e.preventDefault();
+        const first = cmdSugg.querySelector('button');
+        if (first) first.click();
+      }
+    });
+    document.getElementById('cmd-close').addEventListener('click', closeCmd);
+    cmdPalette.addEventListener('pointerdown', (e) => { if (e.target === cmdPalette) closeCmd(); });
+    document.getElementById('td-cmd-btn').addEventListener('click', openCmd);
+    document.addEventListener('keydown', (e) => {
+      if ((e.key === 't' || e.key === 'T') && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        const tag = (e.target.tagName || '').toLowerCase();
+        if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
+        if (!document.getElementById('settings-modal').classList.contains('hidden')) return;
+        if (!state.started || state.mode !== 'explore' || timeDock.classList.contains('hidden')) return;
+        e.preventDefault(); openCmd();
+      }
+    });
+
+    // 再生ループ（animate から呼ぶ）
+    let tdLastTs = 0;
+    function tickTimePlayback(ts) {
+      const dt = tdLastTs ? Math.min(0.1, (ts - tdLastTs) / 1000) : 0;
+      tdLastTs = ts;
+      if (td.dir === 0 || state.mode !== 'explore' || !state.started) return false;
+      state.simDate = new Date(state.simDate.getTime() + td.dir * td.speed * dt * 1000);
+      syncTimeUI();
+      return true;
+    }
+
+    // =========================================================
+    // 4. 星空キャンバス描画
+    // =========================================================
+    let width = 0, height = 0, dpr = 1;
+
+    function resizeCanvas() {
+      dpr = Math.min(window.devicePixelRatio || 1, 2);
+      width = window.innerWidth;
+      height = window.innerHeight;
+      canvas.width = width * dpr;
+      canvas.height = height * dpr;
+      canvas.style.width = width + 'px';
+      canvas.style.height = height + 'px';
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      renderSky();
+    }
+
+    // 3D方向ベクトルをカメラ空間に投影 -> 画面座標 {x, y, visible}
+    function projectVec(v) {
+      const f = azAltToVec(state.camAz, state.camAlt);
+      // 右ベクトル (Up = (0,1,0) との外積の向きを調整)
+      const azRad = state.camAz * DEG2RAD;
+      const r = { x: Math.cos(azRad), y: 0, z: -Math.sin(azRad) };
+      // カメラ上ベクトル u = r × f
+      const u = {
+        x: r.y * f.z - r.z * f.y,
+        y: r.z * f.x - r.x * f.z,
+        z: r.x * f.y - r.y * f.x
+      };
+
+      const dotF = v.x * f.x + v.y * f.y + v.z * f.z;
+      if (dotF <= 0.05) return null;
+
+      const dotR = v.x * r.x + v.y * r.y + v.z * r.z;
+      const dotU = v.x * u.x + v.y * u.y + v.z * u.z;
+
+      const focal = (Math.min(width, height) * 0.5) / Math.tan((state.fov * 0.5) * DEG2RAD);
+      return {
+        x: width * 0.5 + (dotR / dotF) * focal,
+        y: height * 0.5 + (dotU / dotF) * focal,
+        depth: dotF
+      };
+    }
+
+    function renderSky() {
+      if (!width || !height) return;
+
+      // 背景グラデーション（夜空〜地平線）
+      const bg = ctx.createLinearGradient(0, 0, 0, height);
+      bg.addColorStop(0, '#020617');
+      bg.addColorStop(0.55, '#071127');
+      bg.addColorStop(1, '#0f1d38');
+      ctx.fillStyle = bg;
+      ctx.fillRect(0, 0, width, height);
+
+      const gmst = getGMST(state.simDate);
+
+      // 方位・高度グリッド（オプション）
+      if (state.showGrid) {
+        drawGrid();
+      }
+
+      // 地平線の塗りつぶし（地面）
+      drawGround();
+
+      // 背景星
+      for (const s of BG_STARS) {
+        const horiz = equatorialToHorizontal(s.ra, s.dec, state.actualLat, state.actualLon, gmst);
+        if (horiz.alt < 0) continue;
+        const p = projectVec(azAltToVec(horiz.az, horiz.alt));
+        if (!p || p.x < -10 || p.x > width + 10 || p.y < -10 || p.y > height + 10) continue;
+        const radius = Math.max(0.5, 2.2 - (s.mag - 2.5) * 0.45);
+        ctx.globalAlpha = Math.max(0.25, Math.min(0.85, 1.15 - (s.mag - 2.0) * 0.22));
+        ctx.fillStyle = s.color;
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, radius, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.globalAlpha = 1;
+
+      // 主要恒星の画面座標を計算
+      const projectedStars = {};
+      for (const s of STARS) {
+        const horiz = equatorialToHorizontal(s.ra, s.dec, state.actualLat, state.actualLon, gmst);
+        projectedStars[s.id] = {
+          star: s,
+          horiz,
+          proj: horiz.alt >= -2 ? projectVec(azAltToVec(horiz.az, horiz.alt)) : null
+        };
+      }
+
+      // 星座線
+      if (state.showConstellations) {
+        ctx.save();
+        ctx.strokeStyle = 'rgba(96, 165, 250, 0.45)';
+        ctx.lineWidth = 1.4;
+        ctx.setLineDash([4, 4]);
+        for (const c of CONSTELLATIONS) {
+          if (state.hiddenConstellations.has(c.name)) continue;
+          // 必須星が地平線下に隠れている場合は星座線を描画しない（アルタイル隠蔽時のデネブ-ベガ接続防止など）
+          if (c.requiresVisible && c.requiresVisible.some(reqId => !projectedStars[reqId] || projectedStars[reqId].horiz.alt < 0 || state.hiddenStars.has(reqId))) {
+            continue;
+          }
+          for (const [id1, id2] of c.lines) {
+            const s1 = projectedStars[id1];
+            const s2 = projectedStars[id2];
+            if (!s1 || !s2 || !s1.proj || !s2.proj) continue;
+            if (s1.horiz.alt < 0 || s2.horiz.alt < 0) continue;
+            ctx.beginPath();
+            ctx.moveTo(s1.proj.x, s1.proj.y);
+            ctx.lineTo(s2.proj.x, s2.proj.y);
+            ctx.stroke();
+          }
+          // 星座名（線あり）
+          if (c.labelAt && projectedStars[c.labelAt]?.proj && projectedStars[c.labelAt].horiz.alt > 2) {
+            const p = projectedStars[c.labelAt].proj;
+            ctx.fillStyle = 'rgba(147, 197, 253, 0.9)';
+            ctx.font = '600 12px "Noto Sans JP", sans-serif';
+            ctx.fillText(c.name, p.x + 10, p.y - 8);
+          }
+        }
+
+        // 全88星座のラベルをCanvasに描画（線なし星座を含む）
+        ctx.setLineDash([]);
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        for (const c of ALL_88_CONSTELLATIONS) {
+          if (c.hasLine) continue;
+          const horiz = equatorialToHorizontal(c.ra, c.dec, state.actualLat, state.actualLon, gmst);
+          if (horiz.alt < 2) continue;
+          const p = projectVec(azAltToVec(horiz.az, horiz.alt));
+          if (!p || p.x < -40 || p.x > width + 40 || p.y < -20 || p.y > height + 20) continue;
+
+          // 中心の控えめなマーカー点
+          ctx.fillStyle = 'rgba(125, 211, 252, 0.35)';
+          ctx.beginPath();
+          ctx.arc(p.x, p.y, 1.8, 0, Math.PI * 2);
+          ctx.fill();
+
+          // 星座名ラベル
+          ctx.fillStyle = 'rgba(186, 230, 253, 0.68)';
+          ctx.font = '400 11px "Noto Sans JP", sans-serif';
+          ctx.fillText(c.name, p.x, p.y - 8);
+        }
+        ctx.restore();
+      }
+
+      // 主要恒星を描画
+      for (const id in projectedStars) {
+        if (state.hiddenStars.has(id)) continue;
+        const { star, horiz, proj } = projectedStars[id];
+        if (!proj || horiz.alt < 0) continue;
+
+        const size = Math.max(1.8, 4.8 - star.mag * 0.75);
+        // グロー効果
+        const glow = ctx.createRadialGradient(proj.x, proj.y, 0, proj.x, proj.y, size * 3.2);
+        glow.addColorStop(0, star.color);
+        glow.addColorStop(0.35, 'rgba(255,255,255,0.45)');
+        glow.addColorStop(1, 'rgba(255,255,255,0)');
+        ctx.fillStyle = glow;
+        ctx.beginPath();
+        ctx.arc(proj.x, proj.y, size * 3.2, 0, Math.PI * 2);
+        ctx.fill();
+
+        // 星本体
+        ctx.fillStyle = '#ffffff';
+        ctx.beginPath();
+        ctx.arc(proj.x, proj.y, size, 0, Math.PI * 2);
+        ctx.fill();
+
+        // 北極星ハイライト
+        if (id === 'polaris' && state.highlightPolaris) {
+          const pulse = 1 + Math.sin(performance.now() * 0.005) * 0.15;
+          ctx.save();
+          ctx.strokeStyle = '#fbbf24';
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          ctx.arc(proj.x, proj.y, 16 * pulse, 0, Math.PI * 2);
+          ctx.stroke();
+
+          ctx.fillStyle = '#fde68a';
+          ctx.font = '700 12px "Noto Sans JP", sans-serif';
+          ctx.fillText(`北極星 (高度 ${horiz.alt.toFixed(1)}°)`, proj.x + 22, proj.y + 4);
+          ctx.restore();
+        } else if (state.showConstellations && star.name && star.mag <= 2.5) {
+          ctx.fillStyle = star.mag <= 1.5 ? 'rgba(254, 240, 138, 0.92)' : 'rgba(226, 232, 240, 0.85)';
+          ctx.font = star.mag <= 1.5 ? '600 11px "Noto Sans JP", sans-serif' : '400 10px "Noto Sans JP", sans-serif';
+          ctx.fillText(star.name, proj.x + size + 5, proj.y + 3);
+        }
+      }
+
+      // 東西南北マーカー
+      drawCompassMarkers();
+
+      // HUD数値更新
+      azDisplay.textContent = `${Math.round(((state.camAz % 360) + 360) % 360)}° (${azToCompass(state.camAz)})`;
+      altDisplay.textContent = `${Math.round(state.camAlt)}°`;
+      fovDisplay.textContent = `${Math.round(state.fov)}°`;
+    }
+
+    function drawGround() {
+      // 地平線（alt = 0）の曲線を描画して下側を暗くする
+      ctx.save();
+      const pts = [];
+      for (let az = 0; az <= 360; az += 3) {
+        const p = projectVec(azAltToVec(az, 0));
+        if (p) pts.push(p);
+      }
+      if (pts.length > 2) {
+        ctx.strokeStyle = 'rgba(56, 189, 248, 0.55)';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        let started = false;
+        for (let az = 0; az <= 360; az += 2) {
+          const p = projectVec(azAltToVec(az, 0));
+          if (!p) { started = false; continue; }
+          if (!started) { ctx.moveTo(p.x, p.y); started = true; }
+          else { ctx.lineTo(p.x, p.y); }
+        }
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+
+    function drawGrid() {
+      ctx.save();
+      ctx.strokeStyle = 'rgba(148, 163, 184, 0.16)';
+      ctx.lineWidth = 1;
+
+      // 高度線 (15, 30, 45, 60, 75度)
+      for (let alt = 15; alt <= 75; alt += 15) {
+        ctx.beginPath();
+        let started = false;
+        for (let az = 0; az <= 360; az += 4) {
+          const p = projectVec(azAltToVec(az, alt));
+          if (!p) { started = false; continue; }
+          if (!started) { ctx.moveTo(p.x, p.y); started = true; }
+          else { ctx.lineTo(p.x, p.y); }
+        }
+        ctx.stroke();
+      }
+
+      // 方位線 (30度ごと)
+      for (let az = 0; az < 360; az += 30) {
+        ctx.beginPath();
+        let started = false;
+        for (let alt = 0; alt <= 90; alt += 4) {
+          const p = projectVec(azAltToVec(az, alt));
+          if (!p) { started = false; continue; }
+          if (!started) { ctx.moveTo(p.x, p.y); started = true; }
+          else { ctx.lineTo(p.x, p.y); }
+        }
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+
+    function drawCompassMarkers() {
+      const markers = [
+        { label: 'N', az: 0, color: '#f87171' },
+        { label: 'E', az: 90, color: '#e2e8f0' },
+        { label: 'S', az: 180, color: '#60a5fa' },
+        { label: 'W', az: 270, color: '#e2e8f0' }
+      ];
+      ctx.save();
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.font = '700 14px "Inter", sans-serif';
+      for (const m of markers) {
+        const p = projectVec(azAltToVec(m.az, 1.8));
+        if (!p || p.x < -20 || p.x > width + 20 || p.y < -20 || p.y > height + 20) continue;
+        ctx.fillStyle = 'rgba(15, 23, 42, 0.78)';
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, 13, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = m.color;
+        ctx.lineWidth = 1.5;
+        ctx.stroke();
+        ctx.fillStyle = m.color;
+        ctx.fillText(m.label, p.x, p.y + 0.5);
+      }
+      ctx.restore();
+    }
+
+    // 北極星パルス用の軽量アニメーションループ
+    function animate(ts) {
+      const advanced = tickTimePlayback(ts || performance.now());
+      if (advanced || state.highlightPolaris) {
+        renderSky();
+      }
+      requestAnimationFrame(animate);
+    }
+
+    // =========================================================
+    // 5. ドラッグ・タッチ・ズーム操作
+    // =========================================================
+    let isDragging = false;
+    let lastX = 0, lastY = 0;
+
+    canvas.addEventListener('pointerdown', (e) => {
+      isDragging = true;
+      lastX = e.clientX;
+      lastY = e.clientY;
+      canvas.setPointerCapture(e.pointerId);
+    });
+
+    canvas.addEventListener('pointermove', (e) => {
+      if (!isDragging) return;
+      const dx = e.clientX - lastX;
+      const dy = e.clientY - lastY;
+      lastX = e.clientX;
+      lastY = e.clientY;
+
+      const sensitivity = state.fov / Math.min(width, height) * 0.9;
+      state.camAz = ((state.camAz - dx * sensitivity) % 360 + 360) % 360;
+      state.camAlt = Math.max(-5, Math.min(89, state.camAlt + dy * sensitivity));
+      renderSky();
+    });
+
+    canvas.addEventListener('pointerup', (e) => {
+      isDragging = false;
+      try { canvas.releasePointerCapture(e.pointerId); } catch (_) {}
+    });
+
+    canvas.addEventListener('wheel', (e) => {
+      e.preventDefault();
+      state.fov = Math.max(30, Math.min(110, state.fov + e.deltaY * 0.04));
+      renderSky();
+    }, { passive: false });
+
+    // =========================================================
+    // 6. Leaflet 世界地図初期化
+    // =========================================================
+    const map = L.map('map', {
+      center: [20, 0],
+      zoom: 1,
+      minZoom: 1,
+      maxZoom: 6,
+      worldCopyJump: true,
+      zoomControl: false
+    });
+
+    L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+      attribution: '&copy; OpenStreetMap contributors',
+      maxZoom: 19
+    }).addTo(map);
+
+    let guessMarker = null;
+    let actualMarker = null;
+    let lineLayer = null;
+
+    function createPinIcon(color) {
+      return L.divIcon({
+        className: 'custom-pin',
+        html: `<div style="width:14px;height:14px;border-radius:50%;background:${color};border:2px solid #fff;box-shadow:0 0 10px ${color};"></div>`,
+        iconSize: [14, 14],
+        iconAnchor: [7, 7]
+      });
+    }
+
+    map.on('click', (e) => {
+      if (state.answered) return;
+      const lat = e.latlng.lat;
+      // 経度を -180〜180 に正規化
+      let lon = ((e.latlng.lng + 180) % 360 + 360) % 360 - 180;
+      state.guessLat = lat;
+      state.guessLon = lon;
+
+      if (guessMarker) {
+        guessMarker.setLatLng([lat, lon]);
+      } else {
+        guessMarker = L.marker([lat, lon], { icon: createPinIcon('#38bdf8') }).addTo(map);
+      }
+
+      mapCoordsLabel.textContent = formatCoord(lat, lon);
+      submitGuessBtn.disabled = false;
+    });
+
+    // 地図拡大/縮小トグル
+    const toggleMapSizeBtn = document.getElementById('toggle-map-size');
+    toggleMapSizeBtn.addEventListener('click', () => {
+      state.mapExpanded = !state.mapExpanded;
+      mapPanel.classList.toggle('expanded', state.mapExpanded);
+      mapPanel.classList.toggle('minimized', !state.mapExpanded);
+      toggleMapSizeBtn.textContent = state.mapExpanded ? '縮小' : '拡大';
+      setTimeout(() => map.invalidateSize(), 320);
+    });
+
+    // =========================================================
+    // 7. ゲーム進行ロジック
+    // =========================================================
+    function startNewRound() {
+      // ランダムな緯度 (-80〜80) & 経度 (-180〜180)
+      state.actualLat = (Math.random() * 160 - 80);
+      state.actualLon = (Math.random() * 360 - 180);
+
+      // ランダムな日時 (2026年内の任意の日付・時刻 GMT)
+      const startMs = Date.UTC(2026, 0, 1, 0, 0, 0);
+      const endMs = Date.UTC(2026, 11, 31, 23, 59, 0);
+      const randMs = startMs + Math.random() * (endMs - startMs);
+      state.simDate = new Date(randMs);
+
+      state.guessLat = null;
+      state.guessLon = null;
+      state.answered = false;
+
+      // UIリセット
+      gmtDisplay.textContent = formatGMT(state.simDate);
+      roundNum.textContent = state.round;
+      mapCoordsLabel.textContent = '地図をクリックしてピンを配置';
+      submitGuessBtn.disabled = true;
+      submitGuessBtn.classList.remove('hidden');
+      nextRoundBtn.classList.add('hidden');
+      resultCard.classList.add('hidden');
+
+      if (guessMarker) { map.removeLayer(guessMarker); guessMarker = null; }
+      if (actualMarker) { map.removeLayer(actualMarker); actualMarker = null; }
+      if (lineLayer) { map.removeLayer(lineLayer); lineLayer = null; }
+
+      map.setView([20, 0], 1);
+      renderSky();
+    }
+
+    function submitGuess() {
+      if (state.guessLat === null || state.answered) return;
+      state.answered = true;
+
+      const distKm = haversineKm(state.guessLat, state.guessLon, state.actualLat, state.actualLon);
+      // スコア計算（最大5000点、距離が近いほど高得点）
+      const score = Math.round(5000 * Math.exp(-distKm / 3500));
+      state.totalScore += score;
+      state.roundHistory.push({ round: state.round, score, distKm: Math.round(distKm) });
+      totalScoreEl.textContent = state.totalScore.toLocaleString();
+
+      // 地図上に正解ピンと線を引く
+      actualMarker = L.marker([state.actualLat, state.actualLon], { icon: createPinIcon('#fb7185') }).addTo(map);
+      lineLayer = L.polyline(
+        [[state.guessLat, state.guessLon], [state.actualLat, state.actualLon]],
+        { color: '#fbbf24', weight: 2.5, dashArray: '6, 6' }
+      ).addTo(map);
+
+      if (!state.mapExpanded) {
+        toggleMapSizeBtn.click();
+      }
+      setTimeout(() => {
+        map.invalidateSize();
+        map.fitBounds(lineLayer.getBounds(), { padding: [40, 40], maxZoom: 4 });
+      }, 340);
+
+      // 解説文生成（北極星の高度を利用）
+      const gmst = getGMST(state.simDate);
+      const polarisHoriz = equatorialToHorizontal(STAR_MAP.polaris.ra, STAR_MAP.polaris.dec, state.actualLat, state.actualLon, gmst);
+      const hemiText = state.actualLat >= 0
+        ? `北極星の高度は約 <strong>${polarisHoriz.alt.toFixed(1)}°</strong> で、北緯 <strong>${state.actualLat.toFixed(1)}°</strong> 付近でした。`
+        : `南半球だったため北極星は地平線の下（<strong>${polarisHoriz.alt.toFixed(1)}°</strong>）に隠れており、南緯 <strong>${Math.abs(state.actualLat).toFixed(1)}°</strong> 付近でした。`;
+
+      document.getElementById('result-score').textContent = score.toLocaleString();
+      document.getElementById('result-distance').textContent = `${Math.round(distKm).toLocaleString()} km`;
+      document.getElementById('result-score-bar').style.width = `${(score / 5000) * 100}%`;
+      document.getElementById('result-guess-coords').textContent = formatCoord(state.guessLat, state.guessLon);
+      document.getElementById('result-actual-coords').textContent = formatCoord(state.actualLat, state.actualLon);
+      document.getElementById('result-explanation').innerHTML = `${hemiText}<br />正解の経度差から、グリニッジ標準時との時差は約 <strong>${(state.actualLon / 15 >= 0 ? '+' : '')}${(state.actualLon / 15).toFixed(1)}時間</strong> です。`;
+
+      resultCard.classList.remove('hidden');
+      submitGuessBtn.classList.add('hidden');
+      const isLast = state.round >= state.maxRounds;
+      nextRoundBtn.textContent = isLast ? '最終結果を見る →' : '次の問題へ →';
+      document.getElementById('modal-next-btn').textContent = isLast ? '最終結果を見る →' : '次の問題へ →';
+      nextRoundBtn.classList.remove('hidden');
+    }
+
+    function showFinalResults() {
+      resultCard.classList.add('hidden');
+      document.getElementById('final-total-score').textContent = state.totalScore.toLocaleString();
+      const histEl = document.getElementById('final-history');
+      histEl.innerHTML = state.roundHistory.map(item =>
+        `<div class="flex justify-between items-center py-1 px-2.5 rounded-lg bg-slate-800/70">
+          <span class="text-slate-300">Round ${item.round}</span>
+          <span class="text-slate-400 tabular-nums">誤差 ${item.distKm.toLocaleString()} km</span>
+          <span class="font-bold text-amber-300 tabular-nums">${item.score.toLocaleString()} pt</span>
+        </div>`
+      ).join('');
+      document.getElementById('final-result-overlay').classList.remove('hidden');
+    }
+
+    function resetAndStartGame() {
+      state.round = 1;
+      state.totalScore = 0;
+      state.roundHistory = [];
+      totalScoreEl.textContent = '0';
+      document.getElementById('final-result-overlay').classList.add('hidden');
+      startNewRound();
+    }
+
+    // イベントリスナー
+    document.getElementById('start-btn').addEventListener('click', () => {
+      state.started = true;
+      state.mode = 'game';
+      startOverlay.classList.add('hidden');
+      hudTop.classList.remove('opacity-0');
+      hudLeft.classList.remove('opacity-0');
+      gameHudStats.classList.remove('hidden');
+      exploreHudBadge.classList.add('hidden');
+      exploreHudBadge.classList.remove('flex');
+      explorePanel.classList.add('hidden');
+      hideTimeDock();
+      mapPanel.classList.remove('hidden', 'opacity-0', 'pointer-events-none');
+      setTimeout(() => map.invalidateSize(), 200);
+      resetAndStartGame();
+    });
+
+    document.getElementById('start-explore-btn').addEventListener('click', () => {
+      state.started = true;
+      state.mode = 'explore';
+      state.actualLat = 35.68;
+      state.actualLon = 139.77;
+      state.simDate = new Date();
+      startOverlay.classList.add('hidden');
+      hudTop.classList.remove('opacity-0');
+      hudLeft.classList.remove('opacity-0');
+      gameHudStats.classList.add('hidden');
+      exploreHudBadge.classList.remove('hidden');
+      exploreHudBadge.classList.add('flex');
+      resultCard.classList.add('hidden');
+      mapPanel.classList.add('hidden');
+      explorePanel.classList.remove('hidden');
+      td.dir = 0;
+      showTimeDock();
+      syncExploreInputs();
+      renderSky();
+    });
+
+    document.getElementById('back-to-start-btn').addEventListener('click', () => {
+      state.started = false;
+      startOverlay.classList.remove('hidden');
+      hudTop.classList.add('opacity-0');
+      hudLeft.classList.add('opacity-0');
+      resultCard.classList.add('hidden');
+      mapPanel.classList.add('opacity-0', 'pointer-events-none');
+      explorePanel.classList.add('hidden');
+      hideTimeDock();
+    });
+
+    // 自由観察モード入力イベント
+    exploreLatRange.addEventListener('input', () => {
+      exploreLatNum.value = exploreLatRange.value;
+      applyExploreUpdate();
+    });
+    exploreLatNum.addEventListener('input', applyExploreUpdate);
+
+    exploreLonRange.addEventListener('input', () => {
+      exploreLonNum.value = exploreLonRange.value;
+      applyExploreUpdate();
+    });
+    exploreLonNum.addEventListener('input', applyExploreUpdate);
+
+    document.getElementById('explore-preset-tokyo').addEventListener('click', () => {
+      state.actualLat = 35.68; state.actualLon = 139.77;
+      syncExploreInputs(); renderSky();
+    });
+    document.getElementById('explore-preset-london').addEventListener('click', () => {
+      state.actualLat = 51.51; state.actualLon = -0.13;
+      syncExploreInputs(); renderSky();
+    });
+    document.getElementById('explore-preset-sydney').addEventListener('click', () => {
+      state.actualLat = -33.87; state.actualLon = 151.21;
+      syncExploreInputs(); renderSky();
+    });
+
+    submitGuessBtn.addEventListener('click', submitGuess);
+
+    const goNext = () => {
+      if (state.round >= state.maxRounds) {
+        showFinalResults();
+        return;
+      }
+      state.round += 1;
+      startNewRound();
+    };
+    nextRoundBtn.addEventListener('click', goNext);
+    document.getElementById('modal-next-btn').addEventListener('click', goNext);
+    document.getElementById('play-again-btn').addEventListener('click', resetAndStartGame);
+    document.getElementById('final-back-btn').addEventListener('click', () => {
+      document.getElementById('final-result-overlay').classList.add('hidden');
+      document.getElementById('back-to-start-btn').click();
+    });
+    document.getElementById('close-result-btn').addEventListener('click', () => {
+      resultCard.classList.add('hidden');
+    });
+
+    // トグルボタン
+    const toggleConstBtn = document.getElementById('toggle-constellations');
+    toggleConstBtn.addEventListener('click', () => {
+      state.showConstellations = !state.showConstellations;
+      toggleConstBtn.classList.toggle('active', state.showConstellations);
+      renderSky();
+    });
+
+    const togglePolarisBtn = document.getElementById('toggle-polaris');
+    togglePolarisBtn.addEventListener('click', () => {
+      state.highlightPolaris = !state.highlightPolaris;
+      togglePolarisBtn.classList.toggle('active', state.highlightPolaris);
+      renderSky();
+    });
+
+    const toggleGridBtn = document.getElementById('toggle-grid');
+    toggleGridBtn.addEventListener('click', () => {
+      state.showGrid = !state.showGrid;
+      toggleGridBtn.classList.toggle('active', state.showGrid);
+      renderSky();
+    });
+
+    // 表示設定モーダル関連
+    const settingsModal = document.getElementById('settings-modal');
+    const settingConstellations = document.getElementById('setting-constellations');
+    const settingPolaris = document.getElementById('setting-polaris');
+    const starSettingsList = document.getElementById('star-settings-list');
+    const constSettingsList = document.getElementById('const-settings-list');
+    const tabStarsBtn = document.getElementById('settings-tab-stars');
+    const tabConstsBtn = document.getElementById('settings-tab-consts');
+    const paneStars = document.getElementById('settings-pane-stars');
+    const paneConsts = document.getElementById('settings-pane-consts');
+
+    function buildStarSettingsList() {
+      const namedStars = STARS
+        .filter(s => s.name && !s.id.startsWith('c88_'))
+        .sort((a, b) => a.mag - b.mag);
+      starSettingsList.innerHTML = namedStars.map(s => {
+        const checked = !state.hiddenStars.has(s.id) ? 'checked' : '';
+        return `
+          <label class="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-slate-900/60 border border-slate-700/50 cursor-pointer hover:bg-slate-800/70">
+            <span class="truncate text-slate-200">${s.name}</span>
+            <input type="checkbox" data-star-id="${s.id}" ${checked} class="star-toggle-chk w-3.5 h-3.5 accent-sky-400 shrink-0" />
+          </label>
+        `;
+      }).join('');
+
+      starSettingsList.querySelectorAll('.star-toggle-chk').forEach(chk => {
+        chk.addEventListener('change', (e) => {
+          const id = e.target.getAttribute('data-star-id');
+          if (e.target.checked) state.hiddenStars.delete(id);
+          else state.hiddenStars.add(id);
+          renderSky();
+        });
+      });
+    }
+
+    function buildConstSettingsList() {
+      const names = [...CONSTELLATIONS]
+        .sort((a, b) => a.name.localeCompare(b.name, 'ja'));
+      constSettingsList.innerHTML = names.map(c => {
+        const checked = !state.hiddenConstellations.has(c.name) ? 'checked' : '';
+        return `
+          <label class="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-slate-900/60 border border-slate-700/50 cursor-pointer hover:bg-slate-800/70">
+            <span class="truncate text-slate-200">${c.name}</span>
+            <input type="checkbox" data-const-name="${c.name}" ${checked} class="const-toggle-chk w-3.5 h-3.5 accent-sky-400 shrink-0" />
+          </label>
+        `;
+      }).join('');
+
+      constSettingsList.querySelectorAll('.const-toggle-chk').forEach(chk => {
+        chk.addEventListener('change', (e) => {
+          const name = e.target.getAttribute('data-const-name');
+          if (e.target.checked) state.hiddenConstellations.delete(name);
+          else state.hiddenConstellations.add(name);
+          renderSky();
+        });
+      });
+    }
+
+    function openSettingsModal() {
+      settingConstellations.checked = state.showConstellations;
+      settingPolaris.checked = state.highlightPolaris;
+      buildStarSettingsList();
+      buildConstSettingsList();
+      settingsModal.classList.remove('hidden');
+    }
+
+    tabStarsBtn.addEventListener('click', () => {
+      paneStars.classList.remove('hidden');
+      paneStars.classList.add('flex');
+      paneConsts.classList.add('hidden');
+      paneConsts.classList.remove('flex');
+      tabStarsBtn.className = 'flex-1 py-1.5 rounded-xl text-xs font-semibold bg-sky-500/25 border border-sky-400/60 text-sky-200 transition';
+      tabConstsBtn.className = 'flex-1 py-1.5 rounded-xl text-xs font-semibold bg-slate-800/70 border border-slate-600/60 text-slate-300 hover:bg-slate-700/70 transition';
+    });
+
+    tabConstsBtn.addEventListener('click', () => {
+      paneConsts.classList.remove('hidden');
+      paneConsts.classList.add('flex');
+      paneStars.classList.add('hidden');
+      paneStars.classList.remove('flex');
+      tabConstsBtn.className = 'flex-1 py-1.5 rounded-xl text-xs font-semibold bg-sky-500/25 border border-sky-400/60 text-sky-200 transition';
+      tabStarsBtn.className = 'flex-1 py-1.5 rounded-xl text-xs font-semibold bg-slate-800/70 border border-slate-600/60 text-slate-300 hover:bg-slate-700/70 transition';
+    });
+
+    document.getElementById('open-settings-start-btn').addEventListener('click', openSettingsModal);
+    document.getElementById('open-settings-hud-btn').addEventListener('click', openSettingsModal);
+    document.getElementById('close-settings-btn').addEventListener('click', () => {
+      settingsModal.classList.add('hidden');
+    });
+
+    settingConstellations.addEventListener('change', () => {
+      state.showConstellations = settingConstellations.checked;
+      toggleConstBtn.classList.toggle('active', state.showConstellations);
+      renderSky();
+    });
+
+    settingPolaris.addEventListener('change', () => {
+      state.highlightPolaris = settingPolaris.checked;
+      togglePolarisBtn.classList.toggle('active', state.highlightPolaris);
+      renderSky();
+    });
+
+    document.getElementById('stars-all-on-btn').addEventListener('click', () => {
+      state.hiddenStars.clear();
+      buildStarSettingsList();
+      renderSky();
+    });
+
+    document.getElementById('stars-all-off-btn').addEventListener('click', () => {
+      STARS.filter(s => s.name && !s.id.startsWith('c88_')).forEach(s => state.hiddenStars.add(s.id));
+      buildStarSettingsList();
+      renderSky();
+    });
+
+    document.getElementById('consts-all-on-btn').addEventListener('click', () => {
+      state.hiddenConstellations.clear();
+      buildConstSettingsList();
+      renderSky();
+    });
+
+    document.getElementById('consts-all-off-btn').addEventListener('click', () => {
+      CONSTELLATIONS.forEach(c => state.hiddenConstellations.add(c.name));
+      buildConstSettingsList();
+      renderSky();
+    });
+
+    // 初期化
+    window.addEventListener('resize', resizeCanvas);
+    window.addEventListener('load', () => {
+      resizeCanvas();
+      startNewRound();
+      animate();
+    });
+  </script>
+</body>
+</html>
